@@ -1,4 +1,25 @@
-<!DOCTYPE html>
+import os
+import re
+import secrets
+import time
+from typing import Any, Dict
+
+import httpx
+from fastapi import FastAPI, Form, HTTPException
+from fastapi.responses import HTMLResponse, JSONResponse
+
+app = FastAPI(title="RAKS Private Proxy Gateway")
+
+ORDERS: Dict[str, Dict[str, Any]] = {}
+
+PLANS: Dict[str, Dict[str, Any]] = {
+    "trial72h": {"label": "Free 72-Hour Welcome Pass", "amount": 0, "duration_sec": 72 * 3600},
+    "24h": {"label": "24-Hour Daily Pass", "amount": 30, "duration_sec": 24 * 3600},
+    "7d": {"label": "7-Day Weekly Pass", "amount": 200, "duration_sec": 7 * 24 * 3600},
+    "30d": {"label": "30-Day Monthly Pass", "amount": 500, "duration_sec": 30 * 24 * 3600},
+}
+
+HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
@@ -162,4 +183,123 @@
         });
     </script>
 </body>
-</html>
+</html>"""
+
+
+def normalize_kenya_phone(raw_phone: str) -> str:
+    digits = re.sub(r"\D", "", raw_phone or "")
+    if digits.startswith("0") and len(digits) == 10:
+        return "254" + digits[1:]
+    if digits.startswith("254") and len(digits) == 12:
+        return digits
+    if len(digits) == 9 and digits[0] in ("7", "1"):
+        return "254" + digits
+    raise HTTPException(status_code=400, detail="Invalid Kenyan phone number format.")
+
+
+def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
+    # Replace with your actual proxy host/port or provisioning logic if needed.
+    return {
+        "host": os.getenv("PROXY_HOST", "proxy.raks.local"),
+        "port": int(os.getenv("PROXY_PORT", "8080")),
+        "username": f"raks_{plan_id}_{secrets.token_hex(3)}",
+        "password": secrets.token_urlsafe(10),
+    }
+
+
+def build_payhero_headers() -> Dict[str, str]:
+    auth_header = os.getenv("PAYHERO_BASIC_AUTH") or os.getenv("PAYHERO_AUTH") or os.getenv("PAYHERO_API_KEY") or ""
+    auth_header = auth_header.strip()
+    if auth_header and not auth_header.lower().startswith(("basic ", "bearer ")):
+        auth_header = f"Basic {auth_header}"
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    return headers
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home():
+    return HTMLResponse(content=HTML_PAGE)
+
+
+@app.post("/checkout")
+async def checkout(plan_id: str = Form(...), phone: str = Form(...)):
+    plan = PLANS.get(plan_id)
+    if not plan:
+        raise HTTPException(status_code=400, detail="Unsupported plan selected.")
+
+    msisdn = normalize_kenya_phone(phone)
+    reference = f"RAKS-{int(time.time())}-{secrets.token_hex(3).upper()}"
+    creds = generate_proxy_creds(plan_id)
+
+    if plan["amount"] == 0:
+        order = {
+            "invoice_id": reference,
+            "reference": reference,
+            "plan_id": plan_id,
+            "phone": msisdn,
+            "status": "PAID",
+            **creds,
+        }
+        ORDERS[reference] = order
+        return JSONResponse(content=order)
+
+    payhero_url = os.getenv("PAYHERO_API_URL", "https://backend.payhero.co.ke/api/v2/payments").strip()
+    channel_id_raw = os.getenv("PAYHERO_CHANNEL_ID", "").strip()
+    callback_url = os.getenv("PAYHERO_CALLBACK_URL", "").strip()
+
+    if not channel_id_raw:
+        raise HTTPException(status_code=500, detail="PAYHERO_CHANNEL_ID is not configured on Render.")
+
+    payload: Dict[str, Any] = {
+        "amount": plan["amount"],
+        "phone_number": msisdn,
+        "channel_id": int(channel_id_raw) if channel_id_raw.isdigit() else channel_id_raw,
+        "provider": "m-pesa",
+        "external_reference": reference,
+    }
+    if callback_url:
+        payload["callback_url"] = callback_url
+
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        resp = await client.post(payhero_url, json=payload, headers=build_payhero_headers())
+
+    try:
+        upstream_data = resp.json()
+    except ValueError:
+        upstream_data = {"raw": resp.text}
+
+    if resp.status_code >= 400:
+        raise HTTPException(
+            status_code=resp.status_code,
+            detail=f"PayHero error: {upstream_data}",
+        )
+
+    invoice_id = str(
+        upstream_data.get("CheckoutRequestID")
+        or upstream_data.get("invoice_id")
+        or upstream_data.get("reference")
+        or reference
+    )
+
+    order = {
+        "invoice_id": invoice_id,
+        "reference": reference,
+        "plan_id": plan_id,
+        "phone": msisdn,
+        "status": "PENDING",
+        "message": upstream_data.get("ResponseDescription") or "STK push initiated",
+        **creds,
+    }
+    ORDERS[invoice_id] = order
+    ORDERS[reference] = order
+    return JSONResponse(content=order)
+
+
+@app.get("/order/{invoice_id}")
+async def get_order(invoice_id: str):
+    order = ORDERS.get(invoice_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    return JSONResponse(content=order)
