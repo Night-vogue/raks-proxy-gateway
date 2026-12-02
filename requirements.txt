@@ -1,5 +1,5 @@
-﻿fastapi
+fastapi
 uvicorn
 httpx
-python-multipart
-pydantic
+psycopg2-binary
+PyJWT

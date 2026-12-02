@@ -2,15 +2,28 @@ import os
 import re
 import secrets
 import time
-from typing import Any, Dict
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
 
 import httpx
+import jwt
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+try:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+except ImportError:
+    psycopg2 = None
+    RealDictCursor = None
+
 app = FastAPI(title="RAKS Private Proxy Gateway")
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+JWT_SECRET = os.getenv("JWT_SECRET", "raks_secret_key_2026_998877")
+
 ORDERS: Dict[str, Dict[str, Any]] = {}
+CLAIMED_TRIALS: set[str] = set()
 
 PLANS: Dict[str, Dict[str, Any]] = {
     "trial72h": {"label": "Free 72-Hour Welcome Pass", "amount": 0, "duration_sec": 72 * 3600},
@@ -87,13 +100,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
             const receiptLine = info.mpesa_receipt
                 ? "<br/>Receipt: <code>" + esc(info.mpesa_receipt) + "</code>"
                 : "";
+            const expLine = info.expires_at
+                ? "<br/>Expires (UTC): <code>" + esc(info.expires_at) + "</code>"
+                : "";
             box.innerHTML =
                 "<div style='color:#3fb950;font-weight:bold;margin-bottom:8px;'>" + esc(title) + "</div>" +
                 "Host: <code>" + esc(info.host) + "</code><br/>" +
                 "Port: <code>" + esc(info.port) + "</code><br/>" +
                 "Username: <code>" + esc(info.username) + "</code><br/>" +
                 "Password: <code>" + esc(info.password) + "</code>" +
-                receiptLine;
+                receiptLine +
+                expLine;
         }
 
         form.addEventListener("submit", async function(e) {
@@ -190,6 +207,173 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </html>"""
 
 
+def get_db_conn():
+    if not DATABASE_URL or psycopg2 is None:
+        return None
+    return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+
+
+def init_db() -> None:
+    conn = get_db_conn()
+    if not conn:
+        return
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id SERIAL PRIMARY KEY,
+                        identifier VARCHAR(120) UNIQUE NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        expires_at TIMESTAMPTZ,
+                        created_at TIMESTAMPTZ DEFAULT NOW()
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS orders (
+                        invoice_id VARCHAR(128) PRIMARY KEY,
+                        reference VARCHAR(128) NOT NULL,
+                        plan_id VARCHAR(32) NOT NULL,
+                        phone VARCHAR(32) NOT NULL,
+                        status VARCHAR(32) NOT NULL,
+                        message TEXT,
+                        mpesa_receipt VARCHAR(64),
+                        host VARCHAR(128) NOT NULL,
+                        port INTEGER NOT NULL,
+                        username VARCHAR(128) NOT NULL,
+                        password VARCHAR(128) NOT NULL,
+                        expires_at TIMESTAMPTZ,
+                        created_at TIMESTAMPTZ DEFAULT NOW()
+                    );
+                    """
+                )
+    finally:
+        conn.close()
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    init_db()
+
+
+def issue_session_token(phone: str, plan_id: str) -> str:
+    payload = {
+        "sub": phone,
+        "plan": plan_id,
+        "exp": datetime.now(timezone.utc) + timedelta(days=30),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+
+def save_order(order: Dict[str, Any]) -> None:
+    ORDERS[order["invoice_id"]] = order
+    ORDERS[order["reference"]] = order
+
+    conn = get_db_conn()
+    if not conn:
+        return
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO orders (
+                        invoice_id, reference, plan_id, phone, status, message,
+                        mpesa_receipt, host, port, username, password, expires_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (invoice_id) DO UPDATE SET
+                        status = EXCLUDED.status,
+                        message = COALESCE(EXCLUDED.message, orders.message),
+                        mpesa_receipt = COALESCE(EXCLUDED.mpesa_receipt, orders.mpesa_receipt),
+                        expires_at = COALESCE(EXCLUDED.expires_at, orders.expires_at)
+                    """,
+                    (
+                        order["invoice_id"],
+                        order["reference"],
+                        order["plan_id"],
+                        order["phone"],
+                        order["status"],
+                        order.get("message"),
+                        order.get("mpesa_receipt"),
+                        order["host"],
+                        int(order["port"]),
+                        order["username"],
+                        order["password"],
+                        order.get("expires_at"),
+                    ),
+                )
+    finally:
+        conn.close()
+
+
+def load_order(invoice_id: str) -> Optional[Dict[str, Any]]:
+    if invoice_id in ORDERS:
+        return ORDERS[invoice_id]
+
+    conn = get_db_conn()
+    if not conn:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM orders WHERE invoice_id = %s OR reference = %s LIMIT 1",
+                (invoice_id, invoice_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            order = dict(row)
+            if isinstance(order.get("expires_at"), datetime):
+                order["expires_at"] = order["expires_at"].astimezone(timezone.utc).isoformat()
+            ORDERS[order["invoice_id"]] = order
+            ORDERS[order["reference"]] = order
+            return order
+    finally:
+        conn.close()
+
+
+def activate_order_expiry(order: Dict[str, Any]) -> None:
+    plan = PLANS.get(order.get("plan_id", ""), {})
+    duration_sec = int(plan.get("duration_sec", 3600))
+    now = datetime.now(timezone.utc)
+    expires_dt = now + timedelta(seconds=duration_sec)
+    order["expires_at"] = expires_dt.isoformat()
+    order["session_token"] = issue_session_token(order["phone"], order["plan_id"])
+
+    conn = get_db_conn()
+    if not conn:
+        return
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO users (identifier, password_hash, expires_at)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (identifier) DO UPDATE SET
+                        expires_at = GREATEST(COALESCE(users.expires_at, %s), %s) + (%s || ' seconds')::interval
+                    RETURNING expires_at
+                    """,
+                    (
+                        order["phone"],
+                        "proxy_managed",
+                        expires_dt,
+                        now,
+                        now,
+                        duration_sec,
+                    ),
+                )
+                updated = cur.fetchone()
+                if updated and isinstance(updated.get("expires_at"), datetime):
+                    order["expires_at"] = updated["expires_at"].astimezone(timezone.utc).isoformat()
+    finally:
+        conn.close()
+
+
 def normalize_kenya_phone(raw_phone: str) -> str:
     digits = re.sub(r"\D", "", raw_phone or "")
     if digits.startswith("0") and len(digits) == 10:
@@ -202,9 +386,15 @@ def normalize_kenya_phone(raw_phone: str) -> str:
 
 
 def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
+    port_raw = os.getenv("PROXY_PORT", "8080").strip()
+    try:
+        port_val = int(port_raw)
+    except ValueError:
+        port_val = 8080
+
     return {
-        "host": os.getenv("PROXY_HOST", "proxy.raks.local"),
-        "port": int(os.getenv("PROXY_PORT", "8080")),
+        "host": os.getenv("PROXY_HOST", "proxy.raks.local").strip(),
+        "port": port_val,
         "username": f"raks_{plan_id}_{secrets.token_hex(3)}",
         "password": secrets.token_urlsafe(10),
     }
@@ -234,9 +424,14 @@ def extract_payhero_status(payload: Dict[str, Any]) -> str:
         or payload.get("state")
         or ""
     ).upper()
+
     result_code = nested.get("ResultCode") if "ResultCode" in nested else payload.get("ResultCode")
 
-    if raw_status in ("SUCCESS", "COMPLETED", "PAID") or str(result_code) == "0":
+    if raw_status in ("SUCCESS", "COMPLETED", "PAID"):
+        return "PAID"
+    if raw_status == "QUEUED":
+        return "PENDING"
+    if result_code is not None and str(result_code) == "0":
         return "PAID"
     if raw_status in ("FAILED", "CANCELLED", "CANCELED", "REJECTED", "EXPIRED") or (
         result_code is not None and str(result_code) != "0"
@@ -258,21 +453,30 @@ def apply_payhero_update(payload: Dict[str, Any]) -> None:
     ]
     matched_order = None
     for key in keys:
-        if key and str(key) in ORDERS:
-            matched_order = ORDERS[str(key)]
-            break
+        if key:
+            matched_order = load_order(str(key))
+            if matched_order:
+                break
 
     if not matched_order:
         return
 
     new_status = extract_payhero_status(payload)
+    prev_status = matched_order.get("status")
     matched_order["status"] = new_status
+
     receipt = nested.get("MpesaReceiptNumber") or payload.get("mpesa_receipt") or payload.get("receipt")
     if receipt:
         matched_order["mpesa_receipt"] = str(receipt)
+
     desc = nested.get("ResultDesc") or payload.get("ResultDesc") or payload.get("message")
     if desc:
         matched_order["message"] = str(desc)
+
+    if new_status == "PAID" and prev_status != "PAID":
+        activate_order_expiry(matched_order)
+
+    save_order(matched_order)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -291,6 +495,12 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
     creds = generate_proxy_creds(plan_id)
 
     if plan["amount"] == 0:
+        if msisdn in CLAIMED_TRIALS:
+            raise HTTPException(
+                status_code=400,
+                detail="Free 72-hour welcome pass has already been claimed for this number.",
+            )
+        CLAIMED_TRIALS.add(msisdn)
         order = {
             "invoice_id": reference,
             "reference": reference,
@@ -299,7 +509,8 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
             "status": "PAID",
             **creds,
         }
-        ORDERS[reference] = order
+        activate_order_expiry(order)
+        save_order(order)
         return JSONResponse(content=order)
 
     payhero_url = os.getenv("PAYHERO_API_URL", "https://backend.payhero.co.ke/api/v2/payments").strip()
@@ -309,10 +520,12 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
     if not channel_id_raw:
         raise HTTPException(status_code=500, detail="PAYHERO_CHANNEL_ID is not configured on Render.")
 
+    channel_val: Any = int(channel_id_raw) if channel_id_raw.isdigit() else channel_id_raw
+
     payload: Dict[str, Any] = {
         "amount": plan["amount"],
         "phone_number": msisdn,
-        "channel_id": int(channel_id_raw) if channel_id_raw.isdigit() else channel_id_raw,
+        "channel_id": channel_val,
         "provider": "m-pesa",
         "external_reference": reference,
         "callback_url": callback_url,
@@ -348,8 +561,7 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
         "message": upstream_data.get("ResponseDescription") or "STK push initiated",
         **creds,
     }
-    ORDERS[checkout_id] = order
-    ORDERS[reference] = order
+    save_order(order)
     return JSONResponse(content=order)
 
 
@@ -366,7 +578,7 @@ async def payhero_callback(request: Request):
 
 @app.get("/order/{invoice_id}")
 async def get_order(invoice_id: str):
-    order = ORDERS.get(invoice_id)
+    order = load_order(invoice_id)
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
 
@@ -386,6 +598,7 @@ async def get_order(invoice_id: str):
                 status_data = check_resp.json()
                 if isinstance(status_data, dict):
                     apply_payhero_update(status_data)
+                    order = load_order(invoice_id) or order
         except Exception:
             pass
 
