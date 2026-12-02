@@ -1,4 +1,4 @@
-﻿import os
+import os
 import secrets
 import sqlite3
 import string
@@ -19,11 +19,16 @@ app.add_middleware(
 )
 
 DB_PATH = os.getenv("DB_PATH", "proxy_users.db")
-DEFAULT_PROXY_HOST = os.getenv("PROXY_PUBLIC_IP", "127.0.0.1")
+DEFAULT_PROXY_HOST = os.getenv("PROXY_PUBLIC_IP", "127.0.0.1").strip()
 DEFAULT_PROXY_PORT = int(os.getenv("PROXY_PUBLIC_PORT", "8888"))
-RENDER_PUBLIC_URL = os.getenv("RENDER_PUBLIC_URL", "https://raks-proxy.onrender.com")
+RENDER_PUBLIC_URL = os.getenv(
+    "RENDER_PUBLIC_URL", "https://raks-proxy-gateway.onrender.com"
+).strip().rstrip("/")
 
-PAYHERO_AUTH_TOKEN = os.getenv("PAYHERO_AUTH_TOKEN", "")
+PAYHERO_AUTH_TOKEN = os.getenv("PAYHERO_AUTH_TOKEN", "").strip()
+if PAYHERO_AUTH_TOKEN.lower().startswith("basic "):
+    PAYHERO_AUTH_TOKEN = PAYHERO_AUTH_TOKEN[6:].strip()
+
 PAYHERO_CHANNEL_ID = int(os.getenv("PAYHERO_CHANNEL_ID", "0"))
 
 PLANS = {
@@ -129,6 +134,9 @@ async def create_order_or_trial(phone: str, plan_id: str, location: str):
         raise HTTPException(status_code=400, detail=f"Invalid plan selected: {plan_id}")
 
     clean_phone = normalize_phone(phone)
+    if len(clean_phone) < 9 or not clean_phone.isdigit():
+        raise HTTPException(status_code=400, detail="Please enter a valid mobile money number.")
+
     plan = PLANS[plan_id]
     amount = plan["price_kes"]
     host, port, region_code = resolve_gateway(location)
@@ -214,104 +222,130 @@ async def create_order_or_trial(phone: str, plan_id: str, location: str):
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
-    return """
-    <!DOCTYPE html>
-    <html lang="en">
-    <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>RAKS Private Proxy Gateway</title>
-        <style>
-            body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; display: flex; justify-content: center; padding: 40px 16px; }
-            .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; max-width: 420px; width: 100%; padding: 28px; }
-            h1 { font-size: 1.4rem; margin-top: 0; color: #58a6ff; }
-            label { display: block; margin: 14px 0 6px; font-size: 0.9rem; color: #8b949e; }
-            select, input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #fff; box-sizing: border-box; font-size: 1rem; }
-            button { width: 100%; margin-top: 20px; padding: 14px; border: none; border-radius: 8px; background: #238636; color: #fff; font-weight: 700; font-size: 1rem; cursor: pointer; }
-            button:hover { background: #2ea043; }
-            .box { margin-top: 20px; padding: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; display: none; }
-            code { color: #79c0ff; font-weight: bold; }
-        </style>
-    </head>
-    <body>
-        <div class="card">
-            <h1>RAKS VPN &amp; Proxy</h1>
-            <p style="color:#8b949e;font-size:0.9rem;">Instant dedicated proxy credentials delivered via Mobile Money prompt.</p>
-            <form id="payForm">
-                <label>Select Plan</label>
-                <select id="plan_id" required>
-                    <option value="trial72h">Free 72-Hour Welcome Pass — KES 0</option>
-                    <option value="24h">24-Hour Daily Pass — KES 30</option>
-                    <option value="7d" selected>7-Day Weekly Pass — KES 200</option>
-                    <option value="30d">30-Day Monthly Pass — KES 500</option>
-                </select>
-                <label>Mobile Money Number (07... or 01...)</label>
-                <input type="text" id="phone" placeholder="e.g. 0700000000" required />
-                <button type="submit" id="btn">Activate / Pay</button>
-            </form>
-            <div class="box" id="statusBox"></div>
-        </div>
-        <script>
-            const form = document.getElementById('payForm');
-            const box = document.getElementById('statusBox');
-            const btn = document.getElementById('btn');
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RAKS Private Proxy Gateway</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; display: flex; justify-content: center; padding: 40px 16px; margin: 0; }
+        .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; max-width: 420px; width: 100%; padding: 28px; }
+        h1 { font-size: 1.4rem; margin-top: 0; color: #58a6ff; }
+        label { display: block; margin: 14px 0 6px; font-size: 0.9rem; color: #8b949e; }
+        select, input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #fff; box-sizing: border-box; font-size: 1rem; }
+        button { width: 100%; margin-top: 20px; padding: 14px; border: none; border-radius: 8px; background: #238636; color: #fff; font-weight: 700; font-size: 1rem; cursor: pointer; }
+        button:hover { background: #2ea043; }
+        button:disabled { opacity: 0.65; cursor: not-allowed; }
+        .box { margin-top: 20px; padding: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; display: none; line-height: 1.6; }
+        code { color: #79c0ff; font-weight: bold; }
+        .err { color: #f85149; }
+        .ok { color: #3fb950; font-weight: bold; margin-bottom: 8px; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h1>RAKS VPN &amp; Proxy</h1>
+        <p style="color:#8b949e;font-size:0.9rem;">Instant dedicated proxy credentials delivered via Mobile Money prompt.</p>
+        <form id="payForm">
+            <label for="plan_id">Select Plan</label>
+            <select id="plan_id" required>
+                <option value="trial72h">Free 72-Hour Welcome Pass &mdash; KES 0</option>
+                <option value="24h">24-Hour Daily Pass &mdash; KES 30</option>
+                <option value="7d" selected>7-Day Weekly Pass &mdash; KES 200</option>
+                <option value="30d">30-Day Monthly Pass &mdash; KES 500</option>
+            </select>
+            <label for="phone">Mobile Money Number (07... or 01...)</label>
+            <input type="text" id="phone" placeholder="e.g. 0700000000" required />
+            <button type="submit" id="btn">Activate / Pay</button>
+        </form>
+        <div class="box" id="statusBox"></div>
+    </div>
+    <script>
+        (function() {
+            const form = document.getElementById("payForm");
+            const box = document.getElementById("statusBox");
+            const btn = document.getElementById("btn");
 
-            form.addEventListener('submit', async (e) => {
+            function escapeText(val) {
+                const div = document.createElement("div");
+                div.textContent = String(val == null ? "" : val);
+                return div.innerHTML;
+            }
+
+            function renderCredentials(titleText, info) {
+                box.innerHTML =
+                    '<div class="ok">' + escapeText(titleText) + "</div>" +
+                    "Host: <code>" + escapeText(info.host) + "</code><br/>" +
+                    "Port: <code>" + escapeText(info.port) + "</code><br/>" +
+                    "Username: <code>" + escapeText(info.username) + "</code><br/>" +
+                    "Password: <code>" + escapeText(info.password) + "</code>";
+            }
+
+            function showError(msg) {
+                box.innerHTML = '<span class="err">Error: ' + escapeText(msg || "Request failed") + "</span>";
+                btn.disabled = false;
+                btn.innerText = "Activate / Pay";
+            }
+
+            form.addEventListener("submit", async function(e) {
                 e.preventDefault();
                 btn.disabled = true;
-                btn.innerText = 'Sending Prompt...';
-                box.style.display = 'block';
-                box.innerHTML = 'Contacting RAKS Gateway...';
+                btn.innerText = "Sending Prompt...";
+                box.style.display = "block";
+                box.innerText = "Contacting RAKS Gateway...";
 
-                const formData = new URLSearchParams();
-                formData.append('plan_id', document.getElementById('plan_id').value);
-                formData.append('phone', document.getElementById('phone').value.trim());
+                try {
+                    const formData = new URLSearchParams();
+                    formData.append("plan_id", document.getElementById("plan_id").value);
+                    formData.append("phone", document.getElementById("phone").value.trim());
 
-                const res = await fetch('/checkout', { method: 'POST', body: formData });
-                const data = await res.json();
-
-                if (!res.ok) {
-                    box.innerHTML = <span style="color:#f85149;">Error: </span>;
-                    btn.disabled = false;
-                    btn.innerText = 'Activate / Pay';
-                    return;
-                }
-
-                if (data.status === 'PAID') {
-                    box.innerHTML = 
-                        <div style="color:#3fb950;font-weight:bold;margin-bottom:8px;">Activated!</div>
-                        Host: <code></code><br/>
-                        Port: <code></code><br/>
-                        Username: <code></code><br/>
-                        Password: <code></code>
-                    ;
-                    btn.innerText = 'Active';
-                    return;
-                }
-
-                const invoiceId = data.invoice_id;
-                box.innerHTML = Prompt sent (Ref: <code></code>). Enter your PIN on your phone...;
-
-                const poll = setInterval(async () => {
-                    const check = await fetch(/order/);
-                    const info = await check.json();
-                    if (info.status === 'PAID') {
-                        clearInterval(poll);
-                        box.innerHTML = 
-                            <div style="color:#3fb950;font-weight:bold;margin-bottom:8px;">Payment Confirmed!</div>
-                            Host: <code></code><br/>
-                            Port: <code></code><br/>
-                            Username: <code></code><br/>
-                            Password: <code></code>
-                        ;
-                        btn.innerText = 'Paid';
+                    const res = await fetch("/checkout", { method: "POST", body: formData });
+                    const rawText = await res.text();
+                    let data = {};
+                    try {
+                        data = JSON.parse(rawText);
+                    } catch (parseErr) {
+                        showError(rawText.slice(0, 180));
+                        return;
                     }
-                }, 3000);
+
+                    if (!res.ok) {
+                        showError(data.detail || "Failed");
+                        return;
+                    }
+
+                    if (data.status === "PAID") {
+                        renderCredentials("Activated!", data);
+                        btn.innerText = "Active";
+                        return;
+                    }
+
+                    const invoiceId = data.invoice_id;
+                    box.innerHTML = "Prompt sent (Ref: <code>" + escapeText(invoiceId) + "</code>). Enter your PIN on your phone...";
+
+                    const poll = setInterval(async function() {
+                        try {
+                            const check = await fetch("/order/" + encodeURIComponent(invoiceId));
+                            const info = await check.json();
+                            if (info.status === "PAID") {
+                                clearInterval(poll);
+                                renderCredentials("Payment Confirmed!", info);
+                                btn.innerText = "Paid";
+                            }
+                        } catch (pollErr) {
+                            // Keep polling on transient network hiccups
+                        }
+                    }, 3000);
+                } catch (err) {
+                    showError(err && err.message ? err.message : "Network error");
+                }
             });
-        </script>
-    </body>
-    </html>
-    """
+        })();
+    </script>
+</body>
+</html>
+"""
 
 
 @app.post("/api/pay")
