@@ -5,7 +5,7 @@ import time
 from typing import Any, Dict
 
 import httpx
-from fastapi import FastAPI, Form, HTTPException
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 app = FastAPI(title="RAKS Private Proxy Gateway")
@@ -84,12 +84,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
                 clearInterval(activePoll);
                 activePoll = null;
             }
+            const receiptLine = info.mpesa_receipt
+                ? "<br/>Receipt: <code>" + esc(info.mpesa_receipt) + "</code>"
+                : "";
             box.innerHTML =
                 "<div style='color:#3fb950;font-weight:bold;margin-bottom:8px;'>" + esc(title) + "</div>" +
                 "Host: <code>" + esc(info.host) + "</code><br/>" +
                 "Port: <code>" + esc(info.port) + "</code><br/>" +
                 "Username: <code>" + esc(info.username) + "</code><br/>" +
-                "Password: <code>" + esc(info.password) + "</code>";
+                "Password: <code>" + esc(info.password) + "</code>" +
+                receiptLine;
         }
 
         form.addEventListener("submit", async function(e) {
@@ -198,7 +202,6 @@ def normalize_kenya_phone(raw_phone: str) -> str:
 
 
 def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
-    # Replace with your actual proxy host/port or provisioning logic if needed.
     return {
         "host": os.getenv("PROXY_HOST", "proxy.raks.local"),
         "port": int(os.getenv("PROXY_PORT", "8080")),
@@ -208,8 +211,12 @@ def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
 
 
 def build_payhero_headers() -> Dict[str, str]:
-    auth_header = os.getenv("PAYHERO_BASIC_AUTH") or os.getenv("PAYHERO_AUTH") or os.getenv("PAYHERO_API_KEY") or ""
-    auth_header = auth_header.strip()
+    auth_header = (
+        os.getenv("PAYHERO_BASIC_AUTH")
+        or os.getenv("PAYHERO_AUTH")
+        or os.getenv("PAYHERO_API_KEY")
+        or ""
+    ).strip()
     if auth_header and not auth_header.lower().startswith(("basic ", "bearer ")):
         auth_header = f"Basic {auth_header}"
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -218,13 +225,63 @@ def build_payhero_headers() -> Dict[str, str]:
     return headers
 
 
+def extract_payhero_status(payload: Dict[str, Any]) -> str:
+    nested = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+    raw_status = str(
+        nested.get("Status")
+        or payload.get("status")
+        or payload.get("Status")
+        or payload.get("state")
+        or ""
+    ).upper()
+    result_code = nested.get("ResultCode") if "ResultCode" in nested else payload.get("ResultCode")
+
+    if raw_status in ("SUCCESS", "COMPLETED", "PAID") or str(result_code) == "0":
+        return "PAID"
+    if raw_status in ("FAILED", "CANCELLED", "CANCELED", "REJECTED", "EXPIRED") or (
+        result_code is not None and str(result_code) != "0"
+    ):
+        return "FAILED"
+    return "PENDING"
+
+
+def apply_payhero_update(payload: Dict[str, Any]) -> None:
+    nested = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+    keys = [
+        nested.get("ExternalReference"),
+        nested.get("CheckoutRequestID"),
+        nested.get("MerchantRequestID"),
+        payload.get("external_reference"),
+        payload.get("CheckoutRequestID"),
+        payload.get("reference"),
+        payload.get("invoice_id"),
+    ]
+    matched_order = None
+    for key in keys:
+        if key and str(key) in ORDERS:
+            matched_order = ORDERS[str(key)]
+            break
+
+    if not matched_order:
+        return
+
+    new_status = extract_payhero_status(payload)
+    matched_order["status"] = new_status
+    receipt = nested.get("MpesaReceiptNumber") or payload.get("mpesa_receipt") or payload.get("receipt")
+    if receipt:
+        matched_order["mpesa_receipt"] = str(receipt)
+    desc = nested.get("ResultDesc") or payload.get("ResultDesc") or payload.get("message")
+    if desc:
+        matched_order["message"] = str(desc)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home():
     return HTMLResponse(content=HTML_PAGE)
 
 
 @app.post("/checkout")
-async def checkout(plan_id: str = Form(...), phone: str = Form(...)):
+async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form(...)):
     plan = PLANS.get(plan_id)
     if not plan:
         raise HTTPException(status_code=400, detail="Unsupported plan selected.")
@@ -247,7 +304,7 @@ async def checkout(plan_id: str = Form(...), phone: str = Form(...)):
 
     payhero_url = os.getenv("PAYHERO_API_URL", "https://backend.payhero.co.ke/api/v2/payments").strip()
     channel_id_raw = os.getenv("PAYHERO_CHANNEL_ID", "").strip()
-    callback_url = os.getenv("PAYHERO_CALLBACK_URL", "").strip()
+    callback_url = os.getenv("PAYHERO_CALLBACK_URL", "").strip() or f"{str(request.base_url).rstrip('/')}/callback"
 
     if not channel_id_raw:
         raise HTTPException(status_code=500, detail="PAYHERO_CHANNEL_ID is not configured on Render.")
@@ -258,9 +315,8 @@ async def checkout(plan_id: str = Form(...), phone: str = Form(...)):
         "channel_id": int(channel_id_raw) if channel_id_raw.isdigit() else channel_id_raw,
         "provider": "m-pesa",
         "external_reference": reference,
+        "callback_url": callback_url,
     }
-    if callback_url:
-        payload["callback_url"] = callback_url
 
     async with httpx.AsyncClient(timeout=25.0) as client:
         resp = await client.post(payhero_url, json=payload, headers=build_payhero_headers())
@@ -276,7 +332,7 @@ async def checkout(plan_id: str = Form(...), phone: str = Form(...)):
             detail=f"PayHero error: {upstream_data}",
         )
 
-    invoice_id = str(
+    checkout_id = str(
         upstream_data.get("CheckoutRequestID")
         or upstream_data.get("invoice_id")
         or upstream_data.get("reference")
@@ -284,7 +340,7 @@ async def checkout(plan_id: str = Form(...), phone: str = Form(...)):
     )
 
     order = {
-        "invoice_id": invoice_id,
+        "invoice_id": checkout_id,
         "reference": reference,
         "plan_id": plan_id,
         "phone": msisdn,
@@ -292,9 +348,20 @@ async def checkout(plan_id: str = Form(...), phone: str = Form(...)):
         "message": upstream_data.get("ResponseDescription") or "STK push initiated",
         **creds,
     }
-    ORDERS[invoice_id] = order
+    ORDERS[checkout_id] = order
     ORDERS[reference] = order
     return JSONResponse(content=order)
+
+
+@app.post("/callback")
+async def payhero_callback(request: Request):
+    try:
+        data = await request.json()
+    except ValueError:
+        data = {}
+    if isinstance(data, dict):
+        apply_payhero_update(data)
+    return JSONResponse(content={"ok": True})
 
 
 @app.get("/order/{invoice_id}")
@@ -302,4 +369,24 @@ async def get_order(invoice_id: str):
     order = ORDERS.get(invoice_id)
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
+
+    if order.get("status") == "PENDING":
+        status_url = os.getenv(
+            "PAYHERO_STATUS_URL",
+            "https://backend.payhero.co.ke/api/v2/transaction-status",
+        ).strip()
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                check_resp = await client.get(
+                    status_url,
+                    params={"reference": order["reference"]},
+                    headers=build_payhero_headers(),
+                )
+            if check_resp.status_code < 400:
+                status_data = check_resp.json()
+                if isinstance(status_data, dict):
+                    apply_payhero_update(status_data)
+        except Exception:
+            pass
+
     return JSONResponse(content=order)
