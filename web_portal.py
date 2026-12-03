@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -39,6 +40,19 @@ OWNER_EXPIRY = datetime(2099, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
 
 ORDERS: Dict[str, Dict[str, Any]] = {}
 CLAIMED_TRIALS: set[str] = set()
+
+HOP_BY_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "content-encoding",
+    "content-length",
+}
 
 PLANS: Dict[str, Dict[str, Any]] = {
     "trial72h": {"label": "Free 72-Hour Welcome Pass", "amount": 0, "duration_sec": 72 * 3600},
@@ -1327,6 +1341,8 @@ async def laptop_connect_bat(
 ):
     safe_host = re.sub(r"[^A-Za-z0-9.\-]", "", host) or "13.48.59.154"
     safe_port = int(port) if 1 <= int(port) <= 65535 else 3128
+    safe_user = re.sub(r"[\r\n\"&|<>^]", "", user)
+    safe_pass = re.sub(r"[\r\n\"&|<>^]", "", pass_word)
     bat = (
         "@echo off\r\n"
         "title RAKS VPN & Proxy - Laptop Auto-Connector\r\n"
@@ -1335,8 +1351,8 @@ async def laptop_connect_bat(
         f"netsh winhttp set proxy {safe_host}:{safe_port}\r\n"
         "echo.\r\n"
         f"echo RAKS Proxy Connected -> {safe_host}:{safe_port}\r\n"
-        f"echo Proxy Username: {user}\r\n"
-        f"echo Proxy Password: {pass_word}\r\n"
+        f"echo Proxy Username: {safe_user}\r\n"
+        f"echo Proxy Password: {safe_pass}\r\n"
         "echo When prompted by your browser, enter the username and password above.\r\n"
         "pause\r\n"
     )
@@ -1356,7 +1372,7 @@ async def web_proxy_browse(
         decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
         sub = decoded.get("sub")
     except Exception as exc:
-        raise HTTPException(status_code=401, detail="Invalid session token.") from exc
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.") from exc
 
     if not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="URL must start with http:// or https://")
@@ -1368,23 +1384,44 @@ async def web_proxy_browse(
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM users WHERE identifier = %s OR phone = %s LIMIT 1", (sub, sub))
                 row = cur.fetchone()
-                if row and row.get("proxy_host") and row.get("proxy_username"):
+                if row and row.get("proxy_host") and row.get("proxy_username") and row.get("proxy_password"):
+                    exp = row.get("expires_at")
+                    if isinstance(exp, datetime) and exp < datetime.now(timezone.utc):
+                        raise HTTPException(status_code=403, detail="Your proxy pass has expired. Renew in Buy Proxy.")
                     sync_user_to_squid(row["proxy_host"], row["proxy_username"], row["proxy_password"])
-                    proxy_url = f"http://{quote(row['proxy_username'])}:{quote(row['proxy_password'])}@{row['proxy_host']}:{row.get('proxy_port') or 3128}"
+                    proxy_url = (
+                        f"http://{quote(row['proxy_username'])}:{quote(row['proxy_password'])}"
+                        f"@{row['proxy_host']}:{row.get('proxy_port') or 3128}"
+                    )
         finally:
             conn.close()
+
+    if not proxy_url:
+        raise HTTPException(status_code=403, detail="No active proxy credentials found for this account.")
 
     try:
         async with httpx.AsyncClient(proxy=proxy_url, timeout=20.0, follow_redirects=True) as client:
             upstream = await client.get(url, headers={"User-Agent": "Mozilla/5.0 RAKS-Gateway/1.0"})
         ctype = upstream.headers.get("content-type", "text/html; charset=utf-8")
-        headers = {}
+        safe_headers = {
+            k: v
+            for k, v in upstream.headers.items()
+            if k.lower() not in HOP_BY_HOP_HEADERS and k.lower() != "content-type"
+        }
         if location:
-            headers["X-Raks-Location"] = location[:120]
-        return Response(content=upstream.content, status_code=upstream.status_code, media_type=ctype, headers=headers)
+            safe_headers["X-Raks-Location"] = quote(location[:120], safe=" -_()")
+        return Response(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            media_type=ctype,
+            headers=safe_headers,
+        )
     except Exception as exc:
         return HTMLResponse(
-            content=f"<h3>Proxy Tunnel Connection Error</h3><p>Could not reach <code>{url}</code> via proxy: {exc}</p>",
+            content=(
+                "<h3>Proxy Tunnel Connection Error</h3>"
+                f"<p>Could not reach <code>{html.escape(url)}</code> via proxy: {html.escape(str(exc))}</p>"
+            ),
             status_code=502,
         )
 
@@ -1408,8 +1445,11 @@ async def register_user(
 
     if "@" not in clean_email or "." not in clean_email:
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
-    if len(clean_user) < 3:
-        raise HTTPException(status_code=400, detail="Username must be at least 3 characters.")
+    if len(clean_user) < 3 or not re.match(r"^[A-Za-z0-9_.-]+$", clean_user):
+        raise HTTPException(
+            status_code=400,
+            detail="Username must be at least 3 characters (letters, numbers, ., _, -).",
+        )
     if len(password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
     if confirm_password and password != confirm_password:
@@ -1422,6 +1462,20 @@ async def register_user(
     try:
         with conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, phone, email, username FROM users
+                    WHERE LOWER(email) = %s OR LOWER(username) = %s
+                    """,
+                    (clean_email, clean_user.lower()),
+                )
+                for conflict in cur.fetchall():
+                    if conflict.get("phone") != msisdn:
+                        if (conflict.get("email") or "").lower() == clean_email:
+                            raise HTTPException(status_code=400, detail="Email is already registered to another account.")
+                        if (conflict.get("username") or "").lower() == clean_user.lower():
+                            raise HTTPException(status_code=400, detail="Username is already taken.")
+
                 cur.execute(
                     """
                     INSERT INTO users (identifier, phone, email, username, password_hash)
@@ -1443,7 +1497,7 @@ async def register_user(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=400, detail="Email or username is already registered.") from exc
+        raise HTTPException(status_code=400, detail=f"Registration error: {exc}") from exc
     finally:
         conn.close()
 
@@ -1538,7 +1592,32 @@ async def checkout(
     reference = f"RAKS-{int(time.time())}-{secrets.token_hex(3).upper()}"
 
     if is_owner_account(phone=msisdn):
-        creds = generate_proxy_creds("owner", sync_now=True)
+        existing_creds: Optional[Dict[str, Any]] = None
+        conn = get_db_conn()
+        if conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT * FROM users WHERE phone = %s OR identifier = %s LIMIT 1",
+                        (msisdn, msisdn),
+                    )
+                    row = cur.fetchone()
+                    if row and row.get("proxy_host") and row.get("proxy_username") and row.get("proxy_password"):
+                        existing_creds = {
+                            "host": row["proxy_host"],
+                            "port": int(row.get("proxy_port") or 3128),
+                            "username": row["proxy_username"],
+                            "password": row["proxy_password"],
+                        }
+                        sync_user_to_squid(
+                            existing_creds["host"],
+                            existing_creds["username"],
+                            existing_creds["password"],
+                        )
+            finally:
+                conn.close()
+
+        creds = existing_creds or generate_proxy_creds("owner", sync_now=True)
         order = {
             "invoice_id": reference,
             "reference": reference,
@@ -1578,7 +1657,6 @@ async def checkout(
                 conn.close()
         return JSONResponse(content=serialize_record(order))
 
-    # Do not sync unpaid M-Pesa credentials until payment is confirmed
     creds = generate_proxy_creds(plan_id, sync_now=(plan["amount"] == 0))
 
     if plan["amount"] == 0:
