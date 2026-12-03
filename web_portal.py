@@ -34,7 +34,7 @@ APK_DOWNLOAD_URL = os.getenv(
 ).strip()
 
 OWNER_PHONES = {"254726226606"}
-OWNER_EMAILS = {"johnstoneimbaro004@gmail.com"}
+OWNER_EMAILS = {"johnstoneimbaro004@gmail.com", "johnsonraks@gmail.com"}
 OWNER_USERNAMES = {"ghost._.kernel"}
 OWNER_EXPIRY = datetime(2099, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
 
@@ -382,11 +382,38 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <!-- TAB 4: HELP -->
     <div class="tab-pane" id="tab3">
-        <div class="section-box" style="font-size:0.88rem;line-height:1.6;color:#d1d5db;">
-            <div style="font-weight:800;color:#60a5fa;margin-bottom:6px;">How Auto-Connect Works Across Phone &amp; Laptop</div>
-            <p><strong>1. Automatic Account Provisioning:</strong> Every new user pass or owner account is automatically synced to the proxy gateway upon activation.</p>
-            <p><strong>2. On Phone (Browser or Android App):</strong> Use the built-in <em>Web Browser Proxy Tunnel</em> in <strong>My Proxy</strong> to browse immediately, or install the <strong>Android APK</strong> for full device-wide VPN protection.</p>
-            <p><strong>3. On Laptop (Windows / macOS / Linux):</strong> Download <code>RAKS-Laptop-Connect.bat</code> (Windows) or <code>raks-proxy.pac</code> from <strong>My Proxy</strong> to configure your system proxy in one click.</p>
+        <div class="section-box" style="font-size:0.86rem;line-height:1.6;color:#d1d5db;">
+            <div style="font-weight:800;color:#60a5fa;font-size:0.98rem;margin-bottom:8px;">
+                1. Phone &amp; Web Browser Quick Guide
+            </div>
+            <ol style="padding-left:18px;margin:0 0 10px;">
+                <li><strong>Sign In or Create Account:</strong> Log in on the <strong>Buy Proxy</strong> tab using your phone number, email, or username.</li>
+                <li><strong>Activate a Pass:</strong> Choose a pass (such as the Free 72-Hour Welcome Pass or M-Pesa pass) and select your preferred server location.</li>
+                <li><strong>Browse via Web Tunnel (No Extra Setup):</strong> Open <strong>My Proxy</strong>, tap <strong>Connect VPN Now</strong>, type any website URL into the <em>Web Browser Proxy Tunnel</em> box, and tap <strong>Go</strong>.</li>
+                <li><strong>Full Device Protection (Android App):</strong> Tap <strong>&#11015; Android APK</strong> at the top of the page, install the app, sign in with the same account, and tap <strong>Connect</strong>.</li>
+            </ol>
+        </div>
+
+        <div class="section-box" style="font-size:0.86rem;line-height:1.6;color:#d1d5db;">
+            <div style="font-weight:800;color:#60a5fa;font-size:0.98rem;margin-bottom:8px;">
+                2. Laptop / PC Setup &amp; Sign-In Steps
+            </div>
+            <ol style="padding-left:18px;margin:0 0 10px;">
+                <li><strong>Copy Your Proxy Credentials:</strong> Open <strong>My Proxy</strong> and click <strong>Copy Proxy Details</strong> (keep your <strong>Username</strong> and <strong>Password</strong> ready).</li>
+                <li><strong>Run One-Click Connector:</strong> Click <strong>Download Windows 1-Click Connect (.BAT)</strong> and run the file (click <em>More info &rarr; Run anyway</em> if Windows Defender prompts).</li>
+                <li><strong>Sign In When Browser Prompts:</strong> When Chrome or Edge pops up a <em>Sign in</em> box for your proxy host/port, paste your <strong>Proxy Username</strong> and <strong>Proxy Password</strong> from <strong>My Proxy</strong> and click <strong>Sign in</strong>.</li>
+                <li><strong>How to Turn Off PC Proxy Later:</strong> Open Windows <strong>Settings &rarr; Network &amp; internet &rarr; Proxy</strong>, click <strong>Edit</strong> next to <em>Use a proxy server</em>, toggle it <strong>Off</strong>, and click <strong>Save</strong>.</li>
+            </ol>
+        </div>
+
+        <div class="section-box" style="font-size:0.86rem;line-height:1.7;color:#d1d5db;">
+            <div style="font-weight:800;color:#4ade80;font-size:0.98rem;margin-bottom:6px;">
+                3. Customer Support &amp; Direct Contact
+            </div>
+            <p style="margin:0 0 8px;color:var(--muted);">Need help with payments, activation, or custom setups? Reach out directly:</p>
+            <div><strong>Phone / WhatsApp:</strong> <a href="https://wa.me/254726226606" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;font-weight:700;">0726226606 (+254 726 226 606)</a></div>
+            <div><strong>Instagram:</strong> <a href="https://instagram.com/ghost._.kernel" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;font-weight:700;">@ghost._.kernel</a></div>
+            <div><strong>Email:</strong> <a href="mailto:johnsonraks@gmail.com" style="color:#60a5fa;font-weight:700;">johnsonraks@gmail.com</a></div>
         </div>
     </div>
 </div>
@@ -418,6 +445,7 @@ let state = {
     autoSwitch: localStorage.getItem("raks_auto_switch") !== "false",
     vpnConnected: false,
     bytesUsed: parseInt(localStorage.getItem("raks_bytes_used") || "0", 10) || 0,
+    pendingBytes: 0,
     samples: new Array(30).fill(0)
 };
 
@@ -432,7 +460,7 @@ function isOwner(u) {
     const ph = String(u.phone || "").replace(/\D/g, "");
     const em = String(u.email || "").toLowerCase();
     const un = String(u.username || "").toLowerCase();
-    return ph === "254726226606" || em === "johnstoneimbaro004@gmail.com" || un === "ghost._.kernel";
+    return ph === "254726226606" || em === "johnstoneimbaro004@gmail.com" || em === "johnsonraks@gmail.com" || un === "ghost._.kernel";
 }
 
 function togglePw(id) {
@@ -570,7 +598,7 @@ function toggleVpnConnection() {
     updateVpnUi();
 }
 
-function openProxiedUrl() {
+async function openProxiedUrl() {
     if (!state.token) return;
     let target = document.getElementById("tunnelUrlInput").value.trim();
     if (!target.startsWith("http://") && !target.startsWith("https://")) {
@@ -578,7 +606,21 @@ function openProxiedUrl() {
     }
     const loc = encodeURIComponent(GLOBAL_LOCATIONS[state.locationIndex] || GLOBAL_LOCATIONS[0]);
     const browseUrl = "/browse?url=" + encodeURIComponent(target) + "&token=" + encodeURIComponent(state.token) + "&location=" + loc;
-    window.open(browseUrl, "_blank");
+    const win = window.open("", "_blank");
+    try {
+        const res = await fetch(browseUrl);
+        const rawBytes = (await res.arrayBuffer()).byteLength;
+        state.pendingBytes += Math.max(rawBytes, 256);
+        state.bytesUsed += Math.max(rawBytes, 256);
+        localStorage.setItem("raks_bytes_used", String(state.bytesUsed));
+        if (win) {
+            win.location.href = browseUrl;
+        }
+    } catch (e) {
+        if (win) {
+            win.location.href = browseUrl;
+        }
+    }
 }
 
 function applySession(token, userObj, autoConnectNow) {
@@ -671,10 +713,12 @@ function saveSettings() {
 
 function resetUsageCounter() {
     state.bytesUsed = 0;
+    state.pendingBytes = 0;
     state.samples = new Array(30).fill(0);
     localStorage.setItem("raks_bytes_used", "0");
     drawGraph();
     document.getElementById("tvDataUsed").textContent = "0.00 MB";
+    document.getElementById("tvLiveRate").textContent = "0.0 KB/s";
 }
 
 function drawGraph() {
@@ -702,12 +746,8 @@ function drawGraph() {
 }
 
 setInterval(() => {
-    let kbps = 0;
-    if (state.vpnConnected) {
-        kbps = +(12 + Math.random() * 68).toFixed(1);
-        state.bytesUsed += Math.round(kbps * 1024);
-        localStorage.setItem("raks_bytes_used", String(state.bytesUsed));
-    }
+    const kbps = state.vpnConnected ? +(state.pendingBytes / 1024).toFixed(1) : 0;
+    state.pendingBytes = 0;
     state.samples.push(kbps);
     state.samples.shift();
     document.getElementById("tvLiveRate").textContent = kbps.toFixed(1) + " KB/s";
@@ -834,6 +874,10 @@ document.getElementById("payForm").addEventListener("submit", async (e) => {
                 stBox.innerHTML = "<span style='color:#4ade80;font-weight:700;'>Payment Confirmed!</span>";
                 btn.disabled = false; updatePayButtonText();
                 applySession(state.token, state.user, true);
+            } else if (info.status === "FAILED") {
+                clearInterval(timer);
+                stBox.innerHTML = "<span style='color:#f87171;'>Payment failed: " + esc(info.message || "Cancelled or declined") + "</span>";
+                btn.disabled = false; updatePayButtonText();
             } else if (tries >= 40) {
                 clearInterval(timer);
                 stBox.textContent = "Confirmation timed out.";
@@ -1015,7 +1059,6 @@ def ensure_owner_proxy_access(user_row: Dict[str, Any]) -> Dict[str, Any]:
     ):
         return user_data
 
-    # Reuse existing owner proxy credentials so they remain stable across logins and syncs
     if user_data.get("proxy_host") and user_data.get("proxy_username") and user_data.get("proxy_password"):
         sync_user_to_squid(
             user_data["proxy_host"],
