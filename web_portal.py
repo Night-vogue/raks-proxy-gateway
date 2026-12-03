@@ -107,6 +107,51 @@ HTML_PAGE = r"""<!DOCTYPE html>
         }
         .brand { font-weight: 800; font-size: 1.05rem; color: #60a5fa; letter-spacing: 0.3px; }
         .subbrand { font-size: 0.72rem; color: var(--muted); }
+        .apk-hero-wrap {
+            padding: 12px 16px;
+            background: #0b1222;
+            border-bottom: 1px solid var(--border);
+        }
+        .apk-hero-btn {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            padding: 15px 16px;
+            border-radius: 11px;
+            background: linear-gradient(135deg, #1d4ed8, #0284c7);
+            border: 1px solid #60a5fa;
+            color: #ffffff;
+            text-decoration: none;
+            box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);
+            transition: transform 0.12s ease, filter 0.12s ease;
+        }
+        .apk-hero-btn:hover {
+            filter: brightness(1.08);
+            transform: translateY(-1px);
+        }
+        .apk-hero-title {
+            font-size: 1.04rem;
+            font-weight: 800;
+            letter-spacing: 0.2px;
+        }
+        .apk-hero-sub {
+            font-size: 0.76rem;
+            color: #dbeafe;
+            margin-top: 3px;
+            font-weight: 600;
+        }
+        .web-connected-banner {
+            display: none;
+            padding: 10px 16px;
+            background: rgba(22, 163, 74, 0.16);
+            border-bottom: 1px solid rgba(74, 222, 128, 0.45);
+            color: #4ade80;
+            font-size: 0.8rem;
+            font-weight: 700;
+            text-align: center;
+        }
         .account-bar {
             display: flex;
             justify-content: space-between;
@@ -223,8 +268,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
             <div class="brand">RAKS VPN &amp; Proxy</div>
             <div class="subbrand">JOHNSTONE RAKS.GHOST KERNEL • Global Gateway</div>
         </div>
-        <a href="/download/apk" class="btn btn-dark btn-sm">&#11015; Android APK</a>
     </div>
+
+    <div class="apk-hero-wrap">
+        <a href="/download/apk" class="apk-hero-btn">
+            <span class="apk-hero-title">&#11015; DOWNLOAD ANDROID APP (APK)</span>
+            <span class="apk-hero-sub">Full Device-Wide VPN Tunnel &bull; Tap to Install</span>
+        </a>
+    </div>
+
+    <div id="webConnectedBanner" class="web-connected-banner"></div>
 
     <div class="account-bar">
         <span id="tvAccountHeader" style="color:#93c5fd;font-weight:600;">Not signed in</span>
@@ -390,7 +443,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
                 <li><strong>Sign In or Create Account:</strong> Log in on the <strong>Buy Proxy</strong> tab using your phone number, email, or username.</li>
                 <li><strong>Activate a Pass:</strong> Choose a pass (such as the Free 72-Hour Welcome Pass or M-Pesa pass) and select your preferred server location.</li>
                 <li><strong>Browse via Web Tunnel (No Extra Setup):</strong> Open <strong>My Proxy</strong>, tap <strong>Connect VPN Now</strong>, type any website URL into the <em>Web Browser Proxy Tunnel</em> box, and tap <strong>Go</strong>.</li>
-                <li><strong>Full Device Protection (Android App):</strong> Tap <strong>&#11015; Android APK</strong> at the top of the page, install the app, sign in with the same account, and tap <strong>Connect</strong>.</li>
+                <li><strong>Full Device Protection (Android App):</strong> Tap <strong>&#11015; DOWNLOAD ANDROID APP (APK)</strong> at the top of the page, install the app, sign in with the same account, and tap <strong>Connect</strong>.</li>
             </ol>
         </div>
 
@@ -566,6 +619,7 @@ function updateVpnUi() {
     const st = document.getElementById("tvVpnState");
     const btn = document.getElementById("btnToggleVpn");
     const tunnelBox = document.getElementById("webTunnelBox");
+    const topBanner = document.getElementById("webConnectedBanner");
     const loc = GLOBAL_LOCATIONS[state.locationIndex] || GLOBAL_LOCATIONS[0];
 
     if (state.vpnConnected && state.user && state.user.proxy_host) {
@@ -574,12 +628,16 @@ function updateVpnUi() {
         btn.textContent = "Disconnect VPN";
         btn.className = "btn btn-red";
         tunnelBox.style.display = "block";
+        topBanner.style.display = "block";
+        topBanner.textContent = "● WEB PROXY CONNECTED (" + loc + ") — Use Web Tunnel or install APK for system VPN";
     } else {
         st.textContent = "DISCONNECTED";
         st.style.color = "#f87171";
         btn.textContent = "Connect VPN Now";
         btn.className = "btn btn-green";
         tunnelBox.style.display = "none";
+        topBanner.style.display = "none";
+        topBanner.textContent = "";
     }
 }
 
