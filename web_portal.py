@@ -28,6 +28,11 @@ APK_DOWNLOAD_URL = os.getenv(
     "https://github.com/Night-vogue/raks-proxy-gateway/releases/latest/download/RAKS-Ghost-Proxy-v1.0.apk",
 ).strip()
 
+OWNER_PHONES = {"254726226606"}
+OWNER_EMAILS = {"johnstoneimbaro004@gmail.com"}
+OWNER_USERNAMES = {"ghost._.kernel"}
+OWNER_EXPIRY = datetime(2099, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+
 ORDERS: Dict[str, Dict[str, Any]] = {}
 CLAIMED_TRIALS: set[str] = set()
 
@@ -591,6 +596,70 @@ def verify_password(raw_password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(dk.hex(), expected_hex)
 
 
+def is_owner_account(
+    phone: Optional[str] = None,
+    email: Optional[str] = None,
+    username: Optional[str] = None,
+) -> bool:
+    if phone and phone.strip() in OWNER_PHONES:
+        return True
+    if email and email.strip().lower() in OWNER_EMAILS:
+        return True
+    if username and username.strip().lower() in OWNER_USERNAMES:
+        return True
+    return False
+
+
+def ensure_owner_proxy_access(user_row: Dict[str, Any]) -> Dict[str, Any]:
+    """Automatically provisions lifetime owner proxy credentials if missing."""
+    user_data = serialize_record(dict(user_row))
+    user_data.pop("password_hash", None)
+
+    if not is_owner_account(
+        phone=user_data.get("phone") or user_data.get("identifier"),
+        email=user_data.get("email"),
+        username=user_data.get("username"),
+    ):
+        return user_data
+
+    if user_data.get("proxy_host") and user_data.get("proxy_username") and user_data.get("proxy_password"):
+        return user_data
+
+    creds = generate_proxy_creds("owner")
+    conn = get_db_conn()
+    if conn:
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE users
+                        SET proxy_host = %s,
+                            proxy_port = %s,
+                            proxy_username = %s,
+                            proxy_password = %s,
+                            expires_at = %s
+                        WHERE id = %s
+                        RETURNING *
+                        """,
+                        (
+                            creds["host"],
+                            int(creds["port"]),
+                            creds["username"],
+                            creds["password"],
+                            OWNER_EXPIRY,
+                            user_data["id"],
+                        ),
+                    )
+                    updated = cur.fetchone()
+                    if updated:
+                        user_data = serialize_record(dict(updated))
+                        user_data.pop("password_hash", None)
+        finally:
+            conn.close()
+    return user_data
+
+
 def has_claimed_trial(msisdn: str) -> bool:
     if msisdn in CLAIMED_TRIALS:
         return True
@@ -898,7 +967,7 @@ async def register_user(
                 row = cur.fetchone()
                 if not row:
                     raise HTTPException(status_code=500, detail="Failed to create account.")
-                user_data = serialize_record(dict(row))
+                user_data = ensure_owner_proxy_access(dict(row))
     except HTTPException:
         raise
     except Exception as exc:
@@ -949,8 +1018,7 @@ async def login_user(
     if not user_row or not verify_password(password, user_row.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Invalid phone/email/username or password.")
 
-    user_data = serialize_record(dict(user_row))
-    user_data.pop("password_hash", None)
+    user_data = ensure_owner_proxy_access(dict(user_row))
     token = issue_session_token(user_data.get("phone") or user_data["identifier"], "account")
     return JSONResponse(content={"ok": True, "token": token, "user": user_data})
 
@@ -979,8 +1047,7 @@ async def get_current_user(authorization: str = Header(default="")):
     if not row:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    user_data = serialize_record(dict(row))
-    user_data.pop("password_hash", None)
+    user_data = ensure_owner_proxy_access(dict(row))
     return JSONResponse(content={"ok": True, "user": user_data})
 
 
@@ -993,6 +1060,46 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
     msisdn = normalize_kenya_phone(phone)
     reference = f"RAKS-{int(time.time())}-{secrets.token_hex(3).upper()}"
     creds = generate_proxy_creds(plan_id)
+
+    if is_owner_account(phone=msisdn):
+        order = {
+            "invoice_id": reference,
+            "reference": reference,
+            "plan_id": "owner_unlimited",
+            "phone": msisdn,
+            "status": "PAID",
+            "mpesa_receipt": "OWNER-BYPASS",
+            "expires_at": OWNER_EXPIRY.isoformat(),
+            "session_token": issue_session_token(msisdn, "owner_unlimited"),
+            **creds,
+        }
+        save_order(order)
+        conn = get_db_conn()
+        if conn:
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            UPDATE users
+                            SET proxy_host = %s, proxy_port = %s,
+                                proxy_username = %s, proxy_password = %s,
+                                expires_at = %s
+                            WHERE phone = %s OR identifier = %s
+                            """,
+                            (
+                                creds["host"],
+                                int(creds["port"]),
+                                creds["username"],
+                                creds["password"],
+                                OWNER_EXPIRY,
+                                msisdn,
+                                msisdn,
+                            ),
+                        )
+            finally:
+                conn.close()
+        return JSONResponse(content=serialize_record(order))
 
     if plan["amount"] == 0:
         if has_claimed_trial(msisdn):
