@@ -55,9 +55,46 @@ HTML_PAGE = r"""<!DOCTYPE html>
         .panel.active { display: block; }
         label { display: block; margin: 12px 0 6px; font-size: 0.9rem; color: #8b949e; }
         select, input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #fff; box-sizing: border-box; font-size: 1rem; }
+        .pw-wrap { position: relative; display: flex; align-items: center; }
+        .pw-wrap input { padding-right: 44px; }
+        .eye-btn {
+            position: absolute;
+            right: 8px;
+            background: transparent;
+            border: none;
+            color: #8b949e;
+            cursor: pointer;
+            padding: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .eye-btn:hover { color: #e6edf3; }
         button.primary { width: 100%; margin-top: 20px; padding: 14px; border: none; border-radius: 8px; background: #238636; color: #fff; font-weight: 700; font-size: 1rem; cursor: pointer; }
         button.primary:hover:not(:disabled) { background: #2ea043; }
         button:disabled { opacity: 0.65; cursor: not-allowed; }
+        .topbar-user {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin-bottom: 16px;
+            font-size: 0.85rem;
+        }
+        .logout-btn {
+            background: #21262d;
+            border: 1px solid #30363d;
+            color: #f85149;
+            border-radius: 6px;
+            padding: 5px 10px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .logout-btn:hover { background: #30363d; }
         .apk-btn {
             display: block;
             width: 100%;
@@ -82,18 +119,81 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <body>
     <div class="card">
         <h1>RAKS VPN &amp; Proxy</h1>
-        <p style="color:#8b949e;font-size:0.9rem;">Instant dedicated proxy credentials &amp; account access.</p>
+        <p style="color:#8b949e;font-size:0.9rem;">Sign in or create an account to activate &amp; manage your proxy.</p>
 
-        <div class="tabs">
-            <button type="button" class="tab-btn active" onclick="switchTab('pay', this)">Activate / Pay</button>
-            <button type="button" class="tab-btn" onclick="switchTab('signup', this)">Sign Up</button>
-            <button type="button" class="tab-btn" onclick="switchTab('login', this)">Log In</button>
+        <!-- AUTH VIEW (SHOWN BEFORE LOGIN) -->
+        <div id="authSection">
+            <div class="tabs">
+                <button type="button" class="tab-btn active" id="tabLoginBtn" onclick="switchAuthTab('login')">Log In</button>
+                <button type="button" class="tab-btn" id="tabSignupBtn" onclick="switchAuthTab('signup')">Sign Up</button>
+            </div>
+
+            <!-- LOG IN PANEL -->
+            <div id="panel-login" class="panel active">
+                <form id="loginForm">
+                    <label>Phone Number, Email, or Username</label>
+                    <input type="text" id="login_id" placeholder="07..., email, or username" required />
+                    <label>Password</label>
+                    <div class="pw-wrap">
+                        <input type="password" id="login_password" placeholder="Enter your password" required />
+                        <button type="button" class="eye-btn" onclick="togglePw('login_password', this)" aria-label="Show password">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                <circle cx="12" cy="12" r="3"></circle>
+                            </svg>
+                        </button>
+                    </div>
+                    <button type="submit" class="primary" id="loginBtn">Log In</button>
+                </form>
+                <div class="box" id="loginBox"></div>
+            </div>
+
+            <!-- SIGN UP PANEL -->
+            <div id="panel-signup" class="panel">
+                <form id="signupForm">
+                    <label>Phone Number (07... or 01...)</label>
+                    <input type="text" id="reg_phone" placeholder="e.g. 0712345678" required />
+                    <label>Email Address</label>
+                    <input type="email" id="reg_email" placeholder="you@example.com" required />
+                    <label>Username</label>
+                    <input type="text" id="reg_username" placeholder="Choose a username" minlength="3" required />
+                    <label>Password</label>
+                    <div class="pw-wrap">
+                        <input type="password" id="reg_password" placeholder="Min 6 characters" minlength="6" required />
+                        <button type="button" class="eye-btn" onclick="togglePw('reg_password', this)" aria-label="Show password">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                <circle cx="12" cy="12" r="3"></circle>
+                            </svg>
+                        </button>
+                    </div>
+                    <label>Confirm Password</label>
+                    <div class="pw-wrap">
+                        <input type="password" id="reg_confirm_password" placeholder="Re-enter your password" minlength="6" required />
+                        <button type="button" class="eye-btn" onclick="togglePw('reg_confirm_password', this)" aria-label="Show confirm password">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                <circle cx="12" cy="12" r="3"></circle>
+                            </svg>
+                        </button>
+                    </div>
+                    <button type="submit" class="primary" id="regBtn">Create Account</button>
+                </form>
+                <div class="box" id="signupBox"></div>
+            </div>
         </div>
 
-        <!-- TAB 1: ACTIVATE / PAY -->
-        <div id="panel-pay" class="panel active">
+        <!-- DASHBOARD VIEW (ONLY SHOWN AFTER SIGN UP OR LOG IN) -->
+        <div id="dashboardSection" style="display:none;">
+            <div class="topbar-user">
+                <span id="signedInLabel" style="color:#3fb950;font-weight:600;">Signed in</span>
+                <button type="button" class="logout-btn" onclick="logoutUser()">Log Out</button>
+            </div>
+
+            <div class="box" id="accountProxyBox" style="margin-top:0;margin-bottom:16px;"></div>
+
             <form id="payForm">
-                <label>Select Plan</label>
+                <label>Select Plan to Activate / Pay</label>
                 <select id="plan_id" required>
                     <option value="trial72h">Free 72-Hour Welcome Pass &mdash; KES 0</option>
                     <option value="24h">24-Hour Daily Pass &mdash; KES 30</option>
@@ -107,46 +207,32 @@ HTML_PAGE = r"""<!DOCTYPE html>
             <div class="box" id="statusBox"></div>
         </div>
 
-        <!-- TAB 2: SIGN UP -->
-        <div id="panel-signup" class="panel">
-            <form id="signupForm">
-                <label>Phone Number (07... or 01...)</label>
-                <input type="text" id="reg_phone" placeholder="e.g. 0712345678" required />
-                <label>Email Address</label>
-                <input type="email" id="reg_email" placeholder="you@example.com" required />
-                <label>Username</label>
-                <input type="text" id="reg_username" placeholder="Choose a username" minlength="3" required />
-                <label>Password</label>
-                <input type="password" id="reg_password" placeholder="Min 6 characters" minlength="6" required />
-                <button type="submit" class="primary" id="regBtn">Create Account</button>
-            </form>
-            <div class="box" id="signupBox"></div>
-        </div>
-
-        <!-- TAB 3: LOG IN -->
-        <div id="panel-login" class="panel">
-            <form id="loginForm">
-                <label>Phone Number, Email, or Username</label>
-                <input type="text" id="login_id" placeholder="07..., email, or username" required />
-                <label>Password</label>
-                <input type="password" id="login_password" placeholder="Enter your password" required />
-                <button type="submit" class="primary" id="loginBtn">Log In</button>
-            </form>
-            <div class="box" id="loginBox"></div>
-        </div>
-
         <div class="divider">
-            <span style="color:#8b949e;font-size:0.85rem;">Already have an account or want one-tap connect?</span>
+            <span style="color:#8b949e;font-size:0.85rem;">Want one-tap connect on your Android phone?</span>
             <a href="/download/apk" class="apk-btn">&#11015; Download Android App (.APK)</a>
         </div>
     </div>
 
     <script>
-        function switchTab(name, el) {
-            document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-            document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
-            el.classList.add("active");
-            document.getElementById("panel-" + name).classList.add("active");
+        const EYE_OPEN = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+        const EYE_OFF = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+
+        function togglePw(inputId, btnEl) {
+            const inp = document.getElementById(inputId);
+            if (inp.type === "password") {
+                inp.type = "text";
+                btnEl.innerHTML = EYE_OFF;
+            } else {
+                inp.type = "password";
+                btnEl.innerHTML = EYE_OPEN;
+            }
+        }
+
+        function switchAuthTab(name) {
+            document.getElementById("tabLoginBtn").classList.toggle("active", name === "login");
+            document.getElementById("tabSignupBtn").classList.toggle("active", name === "signup");
+            document.getElementById("panel-login").classList.toggle("active", name === "login");
+            document.getElementById("panel-signup").classList.toggle("active", name === "signup");
         }
 
         function esc(val) {
@@ -155,30 +241,69 @@ HTML_PAGE = r"""<!DOCTYPE html>
             return el.innerHTML;
         }
 
-        function renderUserCard(targetBox, title, user) {
-            targetBox.style.display = "block";
-            const hasProxy = user.proxy_host && user.proxy_username;
-            const proxyBlock = hasProxy
-                ? "<br/>Proxy Host: <code>" + esc(user.proxy_host) + "</code>" +
-                  "<br/>Proxy Port: <code>" + esc(user.proxy_port) + "</code>" +
-                  "<br/>Proxy User: <code>" + esc(user.proxy_username) + "</code>" +
-                  "<br/>Proxy Pass: <code>" + esc(user.proxy_password) + "</code>" +
-                  (user.expires_at ? "<br/>Expires (UTC): <code>" + esc(user.expires_at) + "</code>" : "")
-                : "<br/><span style='color:#d29922;'>No active proxy pass yet. Switch to Activate / Pay using your registered phone number to activate!</span>";
+        function enterDashboard(user) {
+            document.getElementById("authSection").style.display = "none";
+            document.getElementById("dashboardSection").style.display = "block";
+            const label = user.username || user.phone || user.email || "Member";
+            document.getElementById("signedInLabel").textContent = "Signed in: " + label;
+            if (user.phone) {
+                document.getElementById("phone").value = user.phone;
+            }
 
-            targetBox.innerHTML =
-                "<div style='color:#3fb950;font-weight:bold;margin-bottom:6px;'>" + esc(title) + "</div>" +
-                "Username: <code>" + esc(user.username || "-") + "</code><br/>" +
-                "Phone: <code>" + esc(user.phone || "-") + "</code><br/>" +
-                "Email: <code>" + esc(user.email || "-") + "</code>" +
-                proxyBlock;
+            const accBox = document.getElementById("accountProxyBox");
+            accBox.style.display = "block";
+            if (user.proxy_host && user.proxy_username) {
+                accBox.innerHTML =
+                    "<div style='color:#3fb950;font-weight:bold;margin-bottom:4px;'>Your Active Proxy Credentials</div>" +
+                    "Host: <code>" + esc(user.proxy_host) + "</code><br/>" +
+                    "Port: <code>" + esc(user.proxy_port) + "</code><br/>" +
+                    "Username: <code>" + esc(user.proxy_username) + "</code><br/>" +
+                    "Password: <code>" + esc(user.proxy_password) + "</code>" +
+                    (user.expires_at ? "<br/>Expires (UTC): <code>" + esc(user.expires_at) + "</code>" : "");
+            } else {
+                accBox.innerHTML =
+                    "Welcome <code>" + esc(label) + "</code>! Select a plan below and click <b>Activate / Pay</b> to get your proxy credentials.";
+            }
         }
+
+        function logoutUser() {
+            localStorage.removeItem("raks_token");
+            document.getElementById("dashboardSection").style.display = "none";
+            document.getElementById("authSection").style.display = "block";
+            document.getElementById("statusBox").style.display = "none";
+        }
+
+        // Auto-restore session if already logged in
+        (async function restoreSession() {
+            const token = localStorage.getItem("raks_token");
+            if (!token) return;
+            try {
+                const res = await fetch("/api/me", {
+                    headers: { "Authorization": "Bearer " + token }
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.user) enterDashboard(data.user);
+                } else {
+                    localStorage.removeItem("raks_token");
+                }
+            } catch (e) {}
+        })();
 
         // --- SIGN UP ---
         document.getElementById("signupForm").addEventListener("submit", async function(e) {
             e.preventDefault();
             const box = document.getElementById("signupBox");
             const btn = document.getElementById("regBtn");
+
+            const pw = document.getElementById("reg_password").value;
+            const confirmPw = document.getElementById("reg_confirm_password").value;
+            if (pw !== confirmPw) {
+                box.style.display = "block";
+                box.innerHTML = "<span style='color:#f85149;'>Error: Passwords do not match.</span>";
+                return;
+            }
+
             btn.disabled = true;
             btn.innerText = "Creating Account...";
             box.style.display = "block";
@@ -189,7 +314,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
                 body.append("phone", document.getElementById("reg_phone").value.trim());
                 body.append("email", document.getElementById("reg_email").value.trim());
                 body.append("username", document.getElementById("reg_username").value.trim());
-                body.append("password", document.getElementById("reg_password").value);
+                body.append("password", pw);
+                body.append("confirm_password", confirmPw);
 
                 const res = await fetch("/api/register", { method: "POST", body });
                 const data = await res.json();
@@ -197,8 +323,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
                     box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(data.detail || "Registration failed") + "</span>";
                 } else {
                     localStorage.setItem("raks_token", data.token);
-                    document.getElementById("phone").value = data.user.phone || "";
-                    renderUserCard(box, "Account Created!", data.user);
+                    box.style.display = "none";
+                    enterDashboard(data.user);
                 }
             } catch (err) {
                 box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(err.message) + "</span>";
@@ -229,8 +355,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
                     box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(data.detail || "Login failed") + "</span>";
                 } else {
                     localStorage.setItem("raks_token", data.token);
-                    if (data.user.phone) document.getElementById("phone").value = data.user.phone;
-                    renderUserCard(box, "Welcome back, " + (data.user.username || "User") + "!", data.user);
+                    box.style.display = "none";
+                    enterDashboard(data.user);
                 }
             } catch (err) {
                 box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(err.message) + "</span>";
@@ -240,7 +366,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
             }
         });
 
-        // --- CHECKOUT / PAY ---
+        // --- CHECKOUT / PAY (ONLY ACCESSIBLE AFTER LOGIN) ---
         const form = document.getElementById("payForm");
         const box = document.getElementById("statusBox");
         const btn = document.getElementById("btn");
@@ -733,6 +859,7 @@ async def register_user(
     email: str = Form(...),
     username: str = Form(...),
     password: str = Form(...),
+    confirm_password: str = Form(""),
 ):
     msisdn = normalize_kenya_phone(phone)
     clean_email = email.strip().lower()
@@ -744,6 +871,8 @@ async def register_user(
         raise HTTPException(status_code=400, detail="Username must be at least 3 characters.")
     if len(password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+    if confirm_password and password != confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
 
     conn = get_db_conn()
     if not conn:
