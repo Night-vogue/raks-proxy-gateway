@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -7,7 +9,7 @@ from typing import Any, Dict, Optional
 
 import httpx
 import jwt
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 try:
@@ -44,19 +46,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <title>RAKS Private Proxy Gateway</title>
     <style>
         body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; display: flex; justify-content: center; padding: 40px 16px; }
-        .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; max-width: 420px; width: 100%; padding: 28px; }
+        .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; max-width: 440px; width: 100%; padding: 28px; }
         h1 { font-size: 1.4rem; margin-top: 0; color: #58a6ff; }
-        label { display: block; margin: 14px 0 6px; font-size: 0.9rem; color: #8b949e; }
+        .tabs { display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid #30363d; padding-bottom: 12px; }
+        .tab-btn { flex: 1; margin-top: 0; padding: 10px 8px; background: #21262d; color: #8b949e; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+        .tab-btn.active { background: #1f6feb; color: #ffffff; border-color: #388bfd; }
+        .panel { display: none; }
+        .panel.active { display: block; }
+        label { display: block; margin: 12px 0 6px; font-size: 0.9rem; color: #8b949e; }
         select, input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #fff; box-sizing: border-box; font-size: 1rem; }
-        button { width: 100%; margin-top: 20px; padding: 14px; border: none; border-radius: 8px; background: #238636; color: #fff; font-weight: 700; font-size: 1rem; cursor: pointer; }
-        button:hover:not(:disabled) { background: #2ea043; }
+        button.primary { width: 100%; margin-top: 20px; padding: 14px; border: none; border-radius: 8px; background: #238636; color: #fff; font-weight: 700; font-size: 1rem; cursor: pointer; }
+        button.primary:hover:not(:disabled) { background: #2ea043; }
         button:disabled { opacity: 0.65; cursor: not-allowed; }
         .apk-btn {
             display: block;
             width: 100%;
             box-sizing: border-box;
             text-align: center;
-            margin-top: 14px;
+            margin-top: 12px;
             padding: 13px;
             border-radius: 8px;
             border: 1px solid #30363d;
@@ -68,27 +75,66 @@ HTML_PAGE = r"""<!DOCTYPE html>
         }
         .apk-btn:hover { background: #30363d; color: #79c0ff; }
         .divider { margin-top: 22px; padding-top: 16px; border-top: 1px solid #30363d; text-align: center; }
-        .box { margin-top: 20px; padding: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; display: none; line-height: 1.6; }
+        .box { margin-top: 18px; padding: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; display: none; line-height: 1.6; }
         code { color: #79c0ff; font-weight: bold; }
     </style>
 </head>
 <body>
     <div class="card">
         <h1>RAKS VPN &amp; Proxy</h1>
-        <p style="color:#8b949e;font-size:0.9rem;">Instant dedicated proxy credentials delivered via Mobile Money prompt.</p>
-        <form id="payForm">
-            <label>Select Plan</label>
-            <select id="plan_id" required>
-                <option value="trial72h">Free 72-Hour Welcome Pass &mdash; KES 0</option>
-                <option value="24h">24-Hour Daily Pass &mdash; KES 30</option>
-                <option value="7d" selected>7-Day Weekly Pass &mdash; KES 200</option>
-                <option value="30d">30-Day Monthly Pass &mdash; KES 500</option>
-            </select>
-            <label>Mobile Money Number (07... or 01...)</label>
-            <input type="text" id="phone" placeholder="e.g. 0700000000" required />
-            <button type="submit" id="btn">Activate / Pay</button>
-        </form>
-        <div class="box" id="statusBox"></div>
+        <p style="color:#8b949e;font-size:0.9rem;">Instant dedicated proxy credentials &amp; account access.</p>
+
+        <div class="tabs">
+            <button type="button" class="tab-btn active" onclick="switchTab('pay', this)">Activate / Pay</button>
+            <button type="button" class="tab-btn" onclick="switchTab('signup', this)">Sign Up</button>
+            <button type="button" class="tab-btn" onclick="switchTab('login', this)">Log In</button>
+        </div>
+
+        <!-- TAB 1: ACTIVATE / PAY -->
+        <div id="panel-pay" class="panel active">
+            <form id="payForm">
+                <label>Select Plan</label>
+                <select id="plan_id" required>
+                    <option value="trial72h">Free 72-Hour Welcome Pass &mdash; KES 0</option>
+                    <option value="24h">24-Hour Daily Pass &mdash; KES 30</option>
+                    <option value="7d" selected>7-Day Weekly Pass &mdash; KES 200</option>
+                    <option value="30d">30-Day Monthly Pass &mdash; KES 500</option>
+                </select>
+                <label>Mobile Money Number (07... or 01...)</label>
+                <input type="text" id="phone" placeholder="e.g. 0700000000" required />
+                <button type="submit" class="primary" id="btn">Activate / Pay</button>
+            </form>
+            <div class="box" id="statusBox"></div>
+        </div>
+
+        <!-- TAB 2: SIGN UP -->
+        <div id="panel-signup" class="panel">
+            <form id="signupForm">
+                <label>Phone Number (07... or 01...)</label>
+                <input type="text" id="reg_phone" placeholder="e.g. 0712345678" required />
+                <label>Email Address</label>
+                <input type="email" id="reg_email" placeholder="you@example.com" required />
+                <label>Username</label>
+                <input type="text" id="reg_username" placeholder="Choose a username" minlength="3" required />
+                <label>Password</label>
+                <input type="password" id="reg_password" placeholder="Min 6 characters" minlength="6" required />
+                <button type="submit" class="primary" id="regBtn">Create Account</button>
+            </form>
+            <div class="box" id="signupBox"></div>
+        </div>
+
+        <!-- TAB 3: LOG IN -->
+        <div id="panel-login" class="panel">
+            <form id="loginForm">
+                <label>Phone Number, Email, or Username</label>
+                <input type="text" id="login_id" placeholder="07..., email, or username" required />
+                <label>Password</label>
+                <input type="password" id="login_password" placeholder="Enter your password" required />
+                <button type="submit" class="primary" id="loginBtn">Log In</button>
+            </form>
+            <div class="box" id="loginBox"></div>
+        </div>
+
         <div class="divider">
             <span style="color:#8b949e;font-size:0.85rem;">Already have an account or want one-tap connect?</span>
             <a href="/download/apk" class="apk-btn">&#11015; Download Android App (.APK)</a>
@@ -96,16 +142,109 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <script>
-        const form = document.getElementById("payForm");
-        const box = document.getElementById("statusBox");
-        const btn = document.getElementById("btn");
-        let activePoll = null;
+        function switchTab(name, el) {
+            document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+            document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+            el.classList.add("active");
+            document.getElementById("panel-" + name).classList.add("active");
+        }
 
         function esc(val) {
             const el = document.createElement("div");
             el.textContent = val == null ? "" : String(val);
             return el.innerHTML;
         }
+
+        function renderUserCard(targetBox, title, user) {
+            targetBox.style.display = "block";
+            const hasProxy = user.proxy_host && user.proxy_username;
+            const proxyBlock = hasProxy
+                ? "<br/>Proxy Host: <code>" + esc(user.proxy_host) + "</code>" +
+                  "<br/>Proxy Port: <code>" + esc(user.proxy_port) + "</code>" +
+                  "<br/>Proxy User: <code>" + esc(user.proxy_username) + "</code>" +
+                  "<br/>Proxy Pass: <code>" + esc(user.proxy_password) + "</code>" +
+                  (user.expires_at ? "<br/>Expires (UTC): <code>" + esc(user.expires_at) + "</code>" : "")
+                : "<br/><span style='color:#d29922;'>No active proxy pass yet. Switch to Activate / Pay using your registered phone number to activate!</span>";
+
+            targetBox.innerHTML =
+                "<div style='color:#3fb950;font-weight:bold;margin-bottom:6px;'>" + esc(title) + "</div>" +
+                "Username: <code>" + esc(user.username || "-") + "</code><br/>" +
+                "Phone: <code>" + esc(user.phone || "-") + "</code><br/>" +
+                "Email: <code>" + esc(user.email || "-") + "</code>" +
+                proxyBlock;
+        }
+
+        // --- SIGN UP ---
+        document.getElementById("signupForm").addEventListener("submit", async function(e) {
+            e.preventDefault();
+            const box = document.getElementById("signupBox");
+            const btn = document.getElementById("regBtn");
+            btn.disabled = true;
+            btn.innerText = "Creating Account...";
+            box.style.display = "block";
+            box.textContent = "Registering...";
+
+            try {
+                const body = new URLSearchParams();
+                body.append("phone", document.getElementById("reg_phone").value.trim());
+                body.append("email", document.getElementById("reg_email").value.trim());
+                body.append("username", document.getElementById("reg_username").value.trim());
+                body.append("password", document.getElementById("reg_password").value);
+
+                const res = await fetch("/api/register", { method: "POST", body });
+                const data = await res.json();
+                if (!res.ok) {
+                    box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(data.detail || "Registration failed") + "</span>";
+                } else {
+                    localStorage.setItem("raks_token", data.token);
+                    document.getElementById("phone").value = data.user.phone || "";
+                    renderUserCard(box, "Account Created!", data.user);
+                }
+            } catch (err) {
+                box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(err.message) + "</span>";
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Create Account";
+            }
+        });
+
+        // --- LOG IN ---
+        document.getElementById("loginForm").addEventListener("submit", async function(e) {
+            e.preventDefault();
+            const box = document.getElementById("loginBox");
+            const btn = document.getElementById("loginBtn");
+            btn.disabled = true;
+            btn.innerText = "Logging In...";
+            box.style.display = "block";
+            box.textContent = "Verifying credentials...";
+
+            try {
+                const body = new URLSearchParams();
+                body.append("login_id", document.getElementById("login_id").value.trim());
+                body.append("password", document.getElementById("login_password").value);
+
+                const res = await fetch("/api/login", { method: "POST", body });
+                const data = await res.json();
+                if (!res.ok) {
+                    box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(data.detail || "Login failed") + "</span>";
+                } else {
+                    localStorage.setItem("raks_token", data.token);
+                    if (data.user.phone) document.getElementById("phone").value = data.user.phone;
+                    renderUserCard(box, "Welcome back, " + (data.user.username || "User") + "!", data.user);
+                }
+            } catch (err) {
+                box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(err.message) + "</span>";
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Log In";
+            }
+        });
+
+        // --- CHECKOUT / PAY ---
+        const form = document.getElementById("payForm");
+        const box = document.getElementById("statusBox");
+        const btn = document.getElementById("btn");
+        let activePoll = null;
 
         function setError(message) {
             if (activePoll) {
@@ -250,10 +389,29 @@ def init_db() -> None:
                     CREATE TABLE IF NOT EXISTS users (
                         id SERIAL PRIMARY KEY,
                         identifier VARCHAR(120) UNIQUE NOT NULL,
+                        phone VARCHAR(32) UNIQUE,
+                        email VARCHAR(255) UNIQUE,
+                        username VARCHAR(120) UNIQUE,
                         password_hash TEXT NOT NULL,
+                        proxy_host VARCHAR(128),
+                        proxy_port INTEGER,
+                        proxy_username VARCHAR(128),
+                        proxy_password VARCHAR(128),
                         expires_at TIMESTAMPTZ,
                         created_at TIMESTAMPTZ DEFAULT NOW()
                     );
+                    """
+                )
+                cur.execute(
+                    """
+                    ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS phone VARCHAR(32) UNIQUE,
+                        ADD COLUMN IF NOT EXISTS email VARCHAR(255) UNIQUE,
+                        ADD COLUMN IF NOT EXISTS username VARCHAR(120) UNIQUE,
+                        ADD COLUMN IF NOT EXISTS proxy_host VARCHAR(128),
+                        ADD COLUMN IF NOT EXISTS proxy_port INTEGER,
+                        ADD COLUMN IF NOT EXISTS proxy_username VARCHAR(128),
+                        ADD COLUMN IF NOT EXISTS proxy_password VARCHAR(128);
                     """
                 )
                 cur.execute(
@@ -284,13 +442,27 @@ def on_startup() -> None:
     init_db()
 
 
-def serialize_order(order: Dict[str, Any]) -> Dict[str, Any]:
-    clean = dict(order)
+def serialize_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    clean = dict(record)
     for key in ("expires_at", "created_at"):
         val = clean.get(key)
         if isinstance(val, datetime):
             clean[key] = val.astimezone(timezone.utc).isoformat()
     return clean
+
+
+def hash_password(raw_password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", raw_password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return f"{salt}${dk.hex()}"
+
+
+def verify_password(raw_password: str, stored_hash: str) -> bool:
+    if "$" not in (stored_hash or ""):
+        return False
+    salt, expected_hex = stored_hash.split("$", 1)
+    dk = hashlib.pbkdf2_hmac("sha256", raw_password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return hmac.compare_digest(dk.hex(), expected_hex)
 
 
 def has_claimed_trial(msisdn: str) -> bool:
@@ -323,7 +495,7 @@ def issue_session_token(phone: str, plan_id: str) -> str:
 
 
 def save_order(order: Dict[str, Any]) -> None:
-    clean_order = serialize_order(order)
+    clean_order = serialize_record(order)
     ORDERS[clean_order["invoice_id"]] = clean_order
     ORDERS[clean_order["reference"]] = clean_order
 
@@ -367,7 +539,7 @@ def save_order(order: Dict[str, Any]) -> None:
 
 def load_order(invoice_id: str) -> Optional[Dict[str, Any]]:
     if invoice_id in ORDERS:
-        return serialize_order(ORDERS[invoice_id])
+        return serialize_record(ORDERS[invoice_id])
 
     conn = get_db_conn()
     if not conn:
@@ -381,7 +553,7 @@ def load_order(invoice_id: str) -> Optional[Dict[str, Any]]:
             row = cur.fetchone()
             if not row:
                 return None
-            order = serialize_order(dict(row))
+            order = serialize_record(dict(row))
             ORDERS[order["invoice_id"]] = order
             ORDERS[order["reference"]] = order
             return order
@@ -405,15 +577,28 @@ def activate_order_expiry(order: Dict[str, Any]) -> None:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO users (identifier, password_hash, expires_at)
-                    VALUES (%s, %s, %s)
+                    INSERT INTO users (
+                        identifier, phone, password_hash,
+                        proxy_host, proxy_port, proxy_username, proxy_password, expires_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (identifier) DO UPDATE SET
+                        phone = COALESCE(users.phone, EXCLUDED.phone),
+                        proxy_host = EXCLUDED.proxy_host,
+                        proxy_port = EXCLUDED.proxy_port,
+                        proxy_username = EXCLUDED.proxy_username,
+                        proxy_password = EXCLUDED.proxy_password,
                         expires_at = GREATEST(COALESCE(users.expires_at, %s), %s) + (%s || ' seconds')::interval
                     RETURNING expires_at
                     """,
                     (
                         order["phone"],
+                        order["phone"],
                         "proxy_managed",
+                        order["host"],
+                        int(order["port"]),
+                        order["username"],
+                        order["password"],
                         expires_dt,
                         now,
                         now,
@@ -542,6 +727,134 @@ async def download_apk():
     return RedirectResponse(url=APK_DOWNLOAD_URL, status_code=302)
 
 
+@app.post("/api/register")
+async def register_user(
+    phone: str = Form(...),
+    email: str = Form(...),
+    username: str = Form(...),
+    password: str = Form(...),
+):
+    msisdn = normalize_kenya_phone(phone)
+    clean_email = email.strip().lower()
+    clean_user = username.strip()
+
+    if "@" not in clean_email or "." not in clean_email:
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    if len(clean_user) < 3:
+        raise HTTPException(status_code=400, detail="Username must be at least 3 characters.")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+
+    conn = get_db_conn()
+    if not conn:
+        raise HTTPException(status_code=500, detail="Database is not configured on Render.")
+
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO users (identifier, phone, email, username, password_hash)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (identifier) DO UPDATE SET
+                        phone = EXCLUDED.phone,
+                        email = EXCLUDED.email,
+                        username = EXCLUDED.username,
+                        password_hash = EXCLUDED.password_hash
+                    RETURNING id, identifier, phone, email, username,
+                              proxy_host, proxy_port, proxy_username, proxy_password, expires_at
+                    """,
+                    (msisdn, msisdn, clean_email, clean_user, hash_password(password)),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=500, detail="Failed to create account.")
+                user_data = serialize_record(dict(row))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Email or username is already registered.") from exc
+    finally:
+        conn.close()
+
+    token = issue_session_token(msisdn, "account")
+    return JSONResponse(content={"ok": True, "token": token, "user": user_data})
+
+
+@app.post("/api/login")
+async def login_user(
+    login_id: str = Form(...),
+    password: str = Form(...),
+):
+    raw_id = login_id.strip()
+    if not raw_id or not password:
+        raise HTTPException(status_code=400, detail="Enter your phone/email/username and password.")
+
+    candidates = [raw_id, raw_id.lower()]
+    try:
+        candidates.append(normalize_kenya_phone(raw_id))
+    except HTTPException:
+        pass
+
+    conn = get_db_conn()
+    if not conn:
+        raise HTTPException(status_code=500, detail="Database is not configured on Render.")
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT * FROM users
+                WHERE identifier = ANY(%s)
+                   OR phone = ANY(%s)
+                   OR LOWER(email) = ANY(%s)
+                   OR LOWER(username) = ANY(%s)
+                LIMIT 1
+                """,
+                (candidates, candidates, candidates, candidates),
+            )
+            user_row = cur.fetchone()
+    finally:
+        conn.close()
+
+    if not user_row or not verify_password(password, user_row.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid phone/email/username or password.")
+
+    user_data = serialize_record(dict(user_row))
+    user_data.pop("password_hash", None)
+    token = issue_session_token(user_data.get("phone") or user_data["identifier"], "account")
+    return JSONResponse(content={"ok": True, "token": token, "user": user_data})
+
+
+@app.get("/api/me")
+async def get_current_user(authorization: str = Header(default="")):
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing Bearer token.")
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        sub = decoded.get("sub")
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.") from exc
+
+    conn = get_db_conn()
+    if not conn:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM users WHERE identifier = %s OR phone = %s LIMIT 1", (sub, sub))
+            row = cur.fetchone()
+    finally:
+        conn.close()
+
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    user_data = serialize_record(dict(row))
+    user_data.pop("password_hash", None)
+    return JSONResponse(content={"ok": True, "user": user_data})
+
+
 @app.post("/checkout")
 async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form(...)):
     plan = PLANS.get(plan_id)
@@ -569,7 +882,7 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
         }
         activate_order_expiry(order)
         save_order(order)
-        return JSONResponse(content=serialize_order(order))
+        return JSONResponse(content=serialize_record(order))
 
     payhero_url = os.getenv("PAYHERO_API_URL", "https://backend.payhero.co.ke/api/v2/payments").strip()
     channel_id_raw = os.getenv("PAYHERO_CHANNEL_ID", "").strip()
@@ -620,7 +933,7 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
         **creds,
     }
     save_order(order)
-    return JSONResponse(content=serialize_order(order))
+    return JSONResponse(content=serialize_record(order))
 
 
 @app.post("/callback")
@@ -660,4 +973,4 @@ async def get_order(invoice_id: str):
         except Exception:
             pass
 
-    return JSONResponse(content=serialize_order(order))
+    return JSONResponse(content=serialize_record(order))
