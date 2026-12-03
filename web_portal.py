@@ -1,12 +1,13 @@
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from urllib.parse import quote, urljoin
+from urllib.parse import quote
 
 import httpx
 import jwt
@@ -24,6 +25,8 @@ app = FastAPI(title="RAKS Private Proxy Gateway")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 JWT_SECRET = os.getenv("JWT_SECRET", "raks_secret_key_2026_998877")
+SQUID_SYNC_SECRET = os.getenv("SQUID_SYNC_SECRET", "raks_sync_secret_2026_998877").strip()
+SQUID_SYNC_PORT = int(os.getenv("SQUID_SYNC_PORT", "9000").strip() or "9000")
 APK_DOWNLOAD_URL = os.getenv(
     "APK_DOWNLOAD_URL",
     "https://github.com/Night-vogue/raks-proxy-gateway/releases/latest/download/RAKS-Ghost-Proxy-v1.0.apk",
@@ -201,7 +204,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </head>
 <body>
 <div class="app-shell">
-    <!-- HEADER -->
     <div class="topbar">
         <div>
             <div class="brand">RAKS VPN &amp; Proxy</div>
@@ -210,7 +212,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <a href="/download/apk" class="btn btn-dark btn-sm">&#11015; Android APK</a>
     </div>
 
-    <!-- ACCOUNT STATUS BAR -->
     <div class="account-bar">
         <span id="tvAccountHeader" style="color:#93c5fd;font-weight:600;">Not signed in</span>
         <div style="display:flex;gap:6px;">
@@ -221,7 +222,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
     </div>
 
-    <!-- 4 APP TABS -->
     <div class="nav-tabs">
         <button type="button" class="nav-tab active" id="tabBtn0" onclick="switchTab(0)">Buy Proxy</button>
         <button type="button" class="nav-tab" id="tabBtn1" onclick="switchTab(1)">My Proxy</button>
@@ -231,7 +231,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <!-- TAB 1: BUY PROXY -->
     <div class="tab-pane active" id="tab0">
-        <!-- AUTH GATE (WHEN LOGGED OUT) -->
         <div id="authGateBox" class="section-box">
             <div style="color:#60a5fa;font-weight:800;font-size:1.05rem;">Sign In Required</div>
             <p style="color:var(--muted);font-size:0.86rem;margin:8px 0 14px;">
@@ -275,7 +274,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
             <div id="authErrorBox" class="status-msg" style="display:none;color:#f87171;"></div>
         </div>
 
-        <!-- BUY FORM (WHEN LOGGED IN) -->
         <div id="buyFormCard" class="section-box" style="display:none;">
             <form id="payForm">
                 <label>Select Pass Plan</label>
@@ -311,7 +309,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
             <button type="button" id="btnToggleVpn" class="btn btn-green" onclick="toggleVpnConnection()">Connect VPN Now</button>
 
-            <!-- BUILT-IN WEB TUNNEL BROWSER BAR -->
             <div id="webTunnelBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
                 <label style="margin-top:0;">Web Browser Proxy Tunnel (Browse via Active Node)</label>
                 <div style="display:flex;gap:6px;">
@@ -324,7 +321,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- LIVE BANDWIDTH & GRAPH -->
         <div class="section-box">
             <div style="font-size:0.84rem;color:var(--muted);font-weight:700;">LIVE TRAFFIC &amp; DATA MONITOR</div>
             <div class="stat-grid">
@@ -340,7 +336,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
             <canvas id="usageCanvas" width="460" height="110"></canvas>
         </div>
 
-        <!-- SAVED CREDENTIALS & LAPTOP AUTO-CONNECT -->
         <div class="section-box">
             <div style="font-size:0.84rem;color:var(--muted);font-weight:700;margin-bottom:6px;">ACTIVE PROXY CREDENTIALS</div>
             <div id="tvSavedCredentials" style="font-size:0.86rem;line-height:1.6;">No active pass yet. Sign in or activate a plan in Buy Proxy.</div>
@@ -375,7 +370,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="tab-pane" id="tab3">
         <div class="section-box" style="font-size:0.88rem;line-height:1.6;color:#d1d5db;">
             <div style="font-weight:800;color:#60a5fa;margin-bottom:6px;">How Auto-Connect Works Across Phone &amp; Laptop</div>
-            <p><strong>1. Automatic Login &amp; Sync:</strong> When you sign in with your Phone Number, Email, or Username, your active pass and selected location load automatically.</p>
+            <p><strong>1. Automatic Account Provisioning:</strong> Every new user pass or owner account is automatically synced to the proxy gateway upon activation.</p>
             <p><strong>2. On Phone (Browser or Android App):</strong> Use the built-in <em>Web Browser Proxy Tunnel</em> in <strong>My Proxy</strong> to browse immediately, or install the <strong>Android APK</strong> for full device-wide VPN protection.</p>
             <p><strong>3. On Laptop (Windows / macOS / Linux):</strong> Download <code>RAKS-Laptop-Connect.bat</code> (Windows) or <code>raks-proxy.pac</code> from <strong>My Proxy</strong> to configure your system proxy in one click.</p>
         </div>
@@ -567,7 +562,8 @@ function openProxiedUrl() {
     if (!target.startsWith("http://") && !target.startsWith("https://")) {
         target = "https://" + target;
     }
-    const browseUrl = "/browse?url=" + encodeURIComponent(target) + "&token=" + encodeURIComponent(state.token);
+    const loc = encodeURIComponent(GLOBAL_LOCATIONS[state.locationIndex] || GLOBAL_LOCATIONS[0]);
+    const browseUrl = "/browse?url=" + encodeURIComponent(target) + "&token=" + encodeURIComponent(state.token) + "&location=" + loc;
     window.open(browseUrl, "_blank");
 }
 
@@ -775,6 +771,7 @@ document.getElementById("payForm").addEventListener("submit", async (e) => {
     const btn = document.getElementById("btnPay");
     const planId = document.getElementById("plan_id").value;
     const cleanPhone = document.getElementById("phone").value.replace(/\D/g, "");
+    const selectedLoc = GLOBAL_LOCATIONS[state.locationIndex] || GLOBAL_LOCATIONS[0];
 
     btn.disabled = true; btn.textContent = "Activating...";
     stBox.style.display = "block"; stBox.textContent = "Provisioning proxy node...";
@@ -783,6 +780,7 @@ document.getElementById("payForm").addEventListener("submit", async (e) => {
         const body = new URLSearchParams();
         body.append("plan_id", planId);
         body.append("phone", cleanPhone);
+        body.append("location", selectedLoc);
         const res = await fetch(state.baseUrl + "/checkout", { method: "POST", body });
         const data = await res.json();
         if (!res.ok) {
@@ -956,19 +954,40 @@ def is_owner_account(
     return False
 
 
-def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
+def sync_user_to_squid(host: str, username: str, password: str) -> bool:
+    if not host or not username or not password:
+        return False
+    payload = json.dumps({"username": username, "password": password}).encode("utf-8")
+    sig = hmac.new(SQUID_SYNC_SECRET.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    url = f"http://{host}:{SQUID_SYNC_PORT}/sync-user"
+    try:
+        with httpx.Client(timeout=6.0) as client:
+            resp = client.post(
+                url,
+                content=payload,
+                headers={"Content-Type": "application/json", "X-Raks-Sig": sig},
+            )
+            return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def generate_proxy_creds(plan_id: str, sync_now: bool = True) -> Dict[str, Any]:
     port_raw = os.getenv("PROXY_PORT", "3128").strip()
     try:
         port_val = int(port_raw)
     except ValueError:
         port_val = 3128
 
-    return {
+    creds = {
         "host": os.getenv("PROXY_HOST", "13.48.59.154").strip(),
         "port": port_val,
         "username": f"raks_{plan_id}_{secrets.token_hex(3)}",
         "password": secrets.token_urlsafe(10),
     }
+    if sync_now:
+        sync_user_to_squid(creds["host"], creds["username"], creds["password"])
+    return creds
 
 
 def ensure_owner_proxy_access(user_row: Dict[str, Any]) -> Dict[str, Any]:
@@ -982,7 +1001,16 @@ def ensure_owner_proxy_access(user_row: Dict[str, Any]) -> Dict[str, Any]:
     ):
         return user_data
 
-    creds = generate_proxy_creds("owner")
+    # Reuse existing owner proxy credentials so they remain stable across logins and syncs
+    if user_data.get("proxy_host") and user_data.get("proxy_username") and user_data.get("proxy_password"):
+        sync_user_to_squid(
+            user_data["proxy_host"],
+            user_data["proxy_username"],
+            user_data["proxy_password"],
+        )
+        return user_data
+
+    creds = generate_proxy_creds("owner", sync_now=True)
     conn = get_db_conn()
     if conn:
         try:
@@ -1130,6 +1158,8 @@ def activate_order_expiry(order: Dict[str, Any]) -> None:
     expires_dt = now + timedelta(seconds=duration_sec)
     order["expires_at"] = expires_dt.isoformat()
     order["session_token"] = issue_session_token(order["phone"], order["plan_id"])
+
+    sync_user_to_squid(order["host"], order["username"], order["password"])
 
     conn = get_db_conn()
     if not conn:
@@ -1320,6 +1350,7 @@ async def laptop_connect_bat(
 async def web_proxy_browse(
     url: str = Query(...),
     token: str = Query(...),
+    location: str = Query(default=""),
 ):
     try:
         decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
@@ -1338,6 +1369,7 @@ async def web_proxy_browse(
                 cur.execute("SELECT * FROM users WHERE identifier = %s OR phone = %s LIMIT 1", (sub, sub))
                 row = cur.fetchone()
                 if row and row.get("proxy_host") and row.get("proxy_username"):
+                    sync_user_to_squid(row["proxy_host"], row["proxy_username"], row["proxy_password"])
                     proxy_url = f"http://{quote(row['proxy_username'])}:{quote(row['proxy_password'])}@{row['proxy_host']}:{row.get('proxy_port') or 3128}"
         finally:
             conn.close()
@@ -1346,10 +1378,13 @@ async def web_proxy_browse(
         async with httpx.AsyncClient(proxy=proxy_url, timeout=20.0, follow_redirects=True) as client:
             upstream = await client.get(url, headers={"User-Agent": "Mozilla/5.0 RAKS-Gateway/1.0"})
         ctype = upstream.headers.get("content-type", "text/html; charset=utf-8")
-        return Response(content=upstream.content, status_code=upstream.status_code, media_type=ctype)
+        headers = {}
+        if location:
+            headers["X-Raks-Location"] = location[:120]
+        return Response(content=upstream.content, status_code=upstream.status_code, media_type=ctype, headers=headers)
     except Exception as exc:
         return HTMLResponse(
-            content=f"<h3>Proxy Tunnel Connection Error</h3><p>Could not reach <code>{url}</code> via proxy: {exc}</p><p>Make sure port 3128 is open and the proxy user is active on your EC2 Squid server.</p>",
+            content=f"<h3>Proxy Tunnel Connection Error</h3><p>Could not reach <code>{url}</code> via proxy: {exc}</p>",
             status_code=502,
         )
 
@@ -1489,16 +1524,21 @@ async def get_current_user(authorization: str = Header(default="")):
 
 
 @app.post("/checkout")
-async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form(...)):
+async def checkout(
+    request: Request,
+    plan_id: str = Form(...),
+    phone: str = Form(...),
+    location: str = Form(default=""),
+):
     plan = PLANS.get(plan_id)
     if not plan:
         raise HTTPException(status_code=400, detail="Unsupported plan selected.")
 
     msisdn = normalize_kenya_phone(phone)
     reference = f"RAKS-{int(time.time())}-{secrets.token_hex(3).upper()}"
-    creds = generate_proxy_creds(plan_id)
 
     if is_owner_account(phone=msisdn):
+        creds = generate_proxy_creds("owner", sync_now=True)
         order = {
             "invoice_id": reference,
             "reference": reference,
@@ -1537,6 +1577,9 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
             finally:
                 conn.close()
         return JSONResponse(content=serialize_record(order))
+
+    # Do not sync unpaid M-Pesa credentials until payment is confirmed
+    creds = generate_proxy_creds(plan_id, sync_now=(plan["amount"] == 0))
 
     if plan["amount"] == 0:
         if has_claimed_trial(msisdn):
