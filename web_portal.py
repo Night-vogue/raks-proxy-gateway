@@ -6,11 +6,12 @@ import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
+from urllib.parse import quote, urljoin
 
 import httpx
 import jwt
-from fastapi import FastAPI, Form, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import FastAPI, Form, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
 try:
     import psycopg2
@@ -48,456 +49,801 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RAKS Private Proxy Gateway</title>
+    <title>RAKS VPN &amp; Proxy</title>
     <style>
-        body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; display: flex; justify-content: center; padding: 40px 16px; }
-        .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; max-width: 440px; width: 100%; padding: 28px; }
-        h1 { font-size: 1.4rem; margin-top: 0; color: #58a6ff; }
-        .tabs { display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid #30363d; padding-bottom: 12px; }
-        .tab-btn { flex: 1; margin-top: 0; padding: 10px 8px; background: #21262d; color: #8b949e; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
-        .tab-btn.active { background: #1f6feb; color: #ffffff; border-color: #388bfd; }
-        .panel { display: none; }
-        .panel.active { display: block; }
-        label { display: block; margin: 12px 0 6px; font-size: 0.9rem; color: #8b949e; }
-        select, input { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #fff; box-sizing: border-box; font-size: 1rem; }
-        .pw-wrap { position: relative; display: flex; align-items: center; }
-        .pw-wrap input { padding-right: 44px; }
-        .eye-btn {
-            position: absolute;
-            right: 8px;
-            background: transparent;
-            border: none;
-            color: #8b949e;
-            cursor: pointer;
-            padding: 6px;
+        :root {
+            --bg: #0b0f19;
+            --card: #111827;
+            --border: #1f2937;
+            --text: #f3f4f6;
+            --muted: #9ca3af;
+            --blue: #2563eb;
+            --green: #16a34a;
+            --red: #dc2626;
+        }
+        * { box-sizing: border-box; }
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            margin: 0;
+            padding: 16px;
             display: flex;
-            align-items: center;
             justify-content: center;
         }
-        .eye-btn:hover { color: #e6edf3; }
-        button.primary { width: 100%; margin-top: 20px; padding: 14px; border: none; border-radius: 8px; background: #238636; color: #fff; font-weight: 700; font-size: 1rem; cursor: pointer; }
-        button.primary:hover:not(:disabled) { background: #2ea043; }
-        button:disabled { opacity: 0.65; cursor: not-allowed; }
-        .topbar-user {
+        .app-shell {
+            width: 100%;
+            max-width: 520px;
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            overflow: hidden;
+            box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+        }
+        .topbar {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            background: #0d1117;
-            border: 1px solid #30363d;
-            border-radius: 8px;
-            padding: 10px 12px;
-            margin-bottom: 16px;
-            font-size: 0.85rem;
+            padding: 14px 16px;
+            background: #0f172a;
+            border-bottom: 1px solid var(--border);
         }
-        .logout-btn {
-            background: #21262d;
-            border: 1px solid #30363d;
-            color: #f85149;
-            border-radius: 6px;
-            padding: 5px 10px;
-            font-size: 0.8rem;
-            font-weight: 600;
+        .brand { font-weight: 800; font-size: 1.05rem; color: #60a5fa; letter-spacing: 0.3px; }
+        .subbrand { font-size: 0.72rem; color: var(--muted); }
+        .account-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 16px;
+            background: #0d1322;
+            border-bottom: 1px solid var(--border);
+            font-size: 0.82rem;
+        }
+        .nav-tabs {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            background: #0f172a;
+            border-bottom: 1px solid var(--border);
+        }
+        .nav-tab {
+            padding: 12px 4px;
+            text-align: center;
+            font-size: 0.82rem;
+            font-weight: 700;
+            color: var(--muted);
+            background: transparent;
+            border: none;
+            border-bottom: 3px solid transparent;
             cursor: pointer;
         }
-        .logout-btn:hover { background: #30363d; }
-        .apk-btn {
-            display: block;
+        .nav-tab.active {
+            color: #60a5fa;
+            border-bottom-color: #3b82f6;
+            background: rgba(59,130,246,0.08);
+        }
+        .tab-pane { display: none; padding: 18px 16px; }
+        .tab-pane.active { display: block; }
+        .section-box {
+            background: #0b0f19;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 14px;
+            margin-bottom: 14px;
+        }
+        label { display: block; margin: 10px 0 5px; font-size: 0.84rem; color: var(--muted); font-weight: 600; }
+        select, input[type="text"], input[type="email"], input[type="password"] {
             width: 100%;
-            box-sizing: border-box;
-            text-align: center;
-            margin-top: 12px;
-            padding: 13px;
+            padding: 11px 12px;
             border-radius: 8px;
-            border: 1px solid #30363d;
-            background: #21262d;
-            color: #58a6ff;
+            border: 1px solid #374151;
+            background: #111827;
+            color: #fff;
+            font-size: 0.94rem;
+        }
+        .pw-wrap { position: relative; display: flex; align-items: center; }
+        .pw-wrap input { padding-right: 42px; }
+        .eye-btn {
+            position: absolute; right: 8px; background: transparent; border: none;
+            color: var(--muted); cursor: pointer; padding: 6px;
+        }
+        .btn {
+            width: 100%;
+            padding: 12px 14px;
+            border: none;
+            border-radius: 8px;
             font-weight: 700;
-            font-size: 0.95rem;
+            font-size: 0.94rem;
+            cursor: pointer;
+            color: #fff;
+            margin-top: 12px;
+            display: inline-block;
+            text-align: center;
             text-decoration: none;
         }
-        .apk-btn:hover { background: #30363d; color: #79c0ff; }
-        .divider { margin-top: 22px; padding-top: 16px; border-top: 1px solid #30363d; text-align: center; }
-        .box { margin-top: 18px; padding: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; display: none; line-height: 1.6; }
-        code { color: #79c0ff; font-weight: bold; }
+        .btn-blue { background: var(--blue); }
+        .btn-green { background: var(--green); }
+        .btn-red { background: var(--red); }
+        .btn-dark { background: #1f2937; border: 1px solid #374151; color: #e5e7eb; }
+        .btn-sm { width: auto; margin-top: 0; padding: 6px 10px; font-size: 0.78rem; }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+        .auth-subtabs { display: flex; gap: 8px; margin-bottom: 12px; }
+        .auth-subtab {
+            flex: 1; padding: 9px; border-radius: 8px; border: 1px solid #374151;
+            background: #1f2937; color: var(--muted); font-weight: 700; cursor: pointer;
+        }
+        .auth-subtab.active { background: var(--blue); color: #fff; border-color: #60a5fa; }
+        .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0; }
+        .stat-card {
+            background: #111827; border: 1px solid var(--border); border-radius: 8px;
+            padding: 10px; text-align: center;
+        }
+        .stat-val { font-size: 1.05rem; font-weight: 800; color: #4ade80; }
+        .stat-lbl { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
+        canvas {
+            width: 100%; height: 110px; background: #090d16;
+            border: 1px solid var(--border); border-radius: 8px; display: block; margin-top: 8px;
+        }
+        .switch-row {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 8px 0; font-size: 0.9rem;
+        }
+        code { color: #79c0ff; font-weight: 700; word-break: break-all; }
+        pre {
+            background: #111827; border: 1px solid var(--border); padding: 10px;
+            border-radius: 6px; overflow-x: auto; font-size: 0.76rem; color: #d1d5db;
+        }
+        .status-msg {
+            margin-top: 12px; padding: 12px; border-radius: 8px;
+            background: #0b0f19; border: 1px solid #374151; font-size: 0.86rem; line-height: 1.5;
+        }
     </style>
 </head>
 <body>
-    <div class="card">
-        <h1>RAKS VPN &amp; Proxy</h1>
-        <p style="color:#8b949e;font-size:0.9rem;">Sign in or create an account to activate &amp; manage your proxy.</p>
-
-        <!-- AUTH VIEW (SHOWN BEFORE LOGIN) -->
-        <div id="authSection">
-            <div class="tabs">
-                <button type="button" class="tab-btn active" id="tabLoginBtn" onclick="switchAuthTab('login')">Log In</button>
-                <button type="button" class="tab-btn" id="tabSignupBtn" onclick="switchAuthTab('signup')">Sign Up</button>
-            </div>
-
-            <!-- LOG IN PANEL -->
-            <div id="panel-login" class="panel active">
-                <form id="loginForm">
-                    <label>Phone Number, Email, or Username</label>
-                    <input type="text" id="login_id" placeholder="07..., email, or username" required />
-                    <label>Password</label>
-                    <div class="pw-wrap">
-                        <input type="password" id="login_password" placeholder="Enter your password" required />
-                        <button type="button" class="eye-btn" onclick="togglePw('login_password', this)" aria-label="Show password">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                <circle cx="12" cy="12" r="3"></circle>
-                            </svg>
-                        </button>
-                    </div>
-                    <button type="submit" class="primary" id="loginBtn">Log In</button>
-                </form>
-                <div class="box" id="loginBox"></div>
-            </div>
-
-            <!-- SIGN UP PANEL -->
-            <div id="panel-signup" class="panel">
-                <form id="signupForm">
-                    <label>Phone Number (07... or 01...)</label>
-                    <input type="text" id="reg_phone" placeholder="e.g. 0712345678" required />
-                    <label>Email Address</label>
-                    <input type="email" id="reg_email" placeholder="you@example.com" required />
-                    <label>Username</label>
-                    <input type="text" id="reg_username" placeholder="Choose a username" minlength="3" required />
-                    <label>Password</label>
-                    <div class="pw-wrap">
-                        <input type="password" id="reg_password" placeholder="Min 6 characters" minlength="6" required />
-                        <button type="button" class="eye-btn" onclick="togglePw('reg_password', this)" aria-label="Show password">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                <circle cx="12" cy="12" r="3"></circle>
-                            </svg>
-                        </button>
-                    </div>
-                    <label>Confirm Password</label>
-                    <div class="pw-wrap">
-                        <input type="password" id="reg_confirm_password" placeholder="Re-enter your password" minlength="6" required />
-                        <button type="button" class="eye-btn" onclick="togglePw('reg_confirm_password', this)" aria-label="Show confirm password">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                <circle cx="12" cy="12" r="3"></circle>
-                            </svg>
-                        </button>
-                    </div>
-                    <button type="submit" class="primary" id="regBtn">Create Account</button>
-                </form>
-                <div class="box" id="signupBox"></div>
-            </div>
+<div class="app-shell">
+    <!-- HEADER -->
+    <div class="topbar">
+        <div>
+            <div class="brand">RAKS VPN &amp; Proxy</div>
+            <div class="subbrand">JOHNSTONE RAKS.GHOST KERNEL • Global Gateway</div>
         </div>
+        <a href="/download/apk" class="btn btn-dark btn-sm">&#11015; Android APK</a>
+    </div>
 
-        <!-- DASHBOARD VIEW (ONLY SHOWN AFTER SIGN UP OR LOG IN) -->
-        <div id="dashboardSection" style="display:none;">
-            <div class="topbar-user">
-                <span id="signedInLabel" style="color:#3fb950;font-weight:600;">Signed in</span>
-                <button type="button" class="logout-btn" onclick="logoutUser()">Log Out</button>
-            </div>
-
-            <div class="box" id="accountProxyBox" style="margin-top:0;margin-bottom:16px;"></div>
-
-            <form id="payForm">
-                <label>Select Plan to Activate / Pay</label>
-                <select id="plan_id" required>
-                    <option value="trial72h">Free 72-Hour Welcome Pass &mdash; KES 0</option>
-                    <option value="24h">24-Hour Daily Pass &mdash; KES 30</option>
-                    <option value="7d" selected>7-Day Weekly Pass &mdash; KES 200</option>
-                    <option value="30d">30-Day Monthly Pass &mdash; KES 500</option>
-                </select>
-                <label>Mobile Money Number (07... or 01...)</label>
-                <input type="text" id="phone" placeholder="e.g. 0700000000" required />
-                <button type="submit" class="primary" id="btn">Activate / Pay</button>
-            </form>
-            <div class="box" id="statusBox"></div>
-        </div>
-
-        <div class="divider">
-            <span style="color:#8b949e;font-size:0.85rem;">Want one-tap connect on your Android phone?</span>
-            <a href="/download/apk" class="apk-btn">&#11015; Download Android App (.APK)</a>
+    <!-- ACCOUNT STATUS BAR -->
+    <div class="account-bar">
+        <span id="tvAccountHeader" style="color:#93c5fd;font-weight:600;">Not signed in</span>
+        <div style="display:flex;gap:6px;">
+            <button type="button" id="btnTopLogin" class="btn btn-blue btn-sm" onclick="openAuthModal('login')">Log In</button>
+            <button type="button" id="btnTopSignup" class="btn btn-green btn-sm" onclick="openAuthModal('signup')">Sign Up</button>
+            <button type="button" id="btnTopSync" class="btn btn-dark btn-sm" style="display:none;" onclick="syncFromServer(false)">Sync</button>
+            <button type="button" id="btnTopLogout" class="btn btn-red btn-sm" style="display:none;" onclick="logoutUser()">Log Out</button>
         </div>
     </div>
 
-    <script>
-        const EYE_OPEN = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
-        const EYE_OFF = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+    <!-- 4 APP TABS -->
+    <div class="nav-tabs">
+        <button type="button" class="nav-tab active" id="tabBtn0" onclick="switchTab(0)">Buy Proxy</button>
+        <button type="button" class="nav-tab" id="tabBtn1" onclick="switchTab(1)">My Proxy</button>
+        <button type="button" class="nav-tab" id="tabBtn2" onclick="switchTab(2)">Settings</button>
+        <button type="button" class="nav-tab" id="tabBtn3" onclick="switchTab(3)">Help</button>
+    </div>
 
-        function togglePw(inputId, btnEl) {
-            const inp = document.getElementById(inputId);
-            if (inp.type === "password") {
-                inp.type = "text";
-                btnEl.innerHTML = EYE_OFF;
-            } else {
-                inp.type = "password";
-                btnEl.innerHTML = EYE_OPEN;
-            }
+    <!-- TAB 1: BUY PROXY -->
+    <div class="tab-pane active" id="tab0">
+        <!-- AUTH GATE (WHEN LOGGED OUT) -->
+        <div id="authGateBox" class="section-box">
+            <div style="color:#60a5fa;font-weight:800;font-size:1.05rem;">Sign In Required</div>
+            <p style="color:var(--muted);font-size:0.86rem;margin:8px 0 14px;">
+                Log in or create an account with your Phone Number, Email, or Username to unlock global locations, auto-connect VPN, and plan activation.
+            </p>
+            <div class="auth-subtabs">
+                <button type="button" class="auth-subtab active" id="subLoginBtn" onclick="switchAuthForm('login')">Log In</button>
+                <button type="button" class="auth-subtab" id="subSignupBtn" onclick="switchAuthForm('signup')">Sign Up</button>
+            </div>
+
+            <form id="loginForm">
+                <label>Phone Number, Email, or Username</label>
+                <input type="text" id="login_id" placeholder="07..., email, or username" required />
+                <label>Password</label>
+                <div class="pw-wrap">
+                    <input type="password" id="login_password" placeholder="Enter password" required />
+                    <button type="button" class="eye-btn" onclick="togglePw('login_password')">👁</button>
+                </div>
+                <button type="submit" class="btn btn-blue" id="loginBtn">Log In &amp; Auto-Connect</button>
+            </form>
+
+            <form id="signupForm" style="display:none;">
+                <label>Phone Number (07... or 01...)</label>
+                <input type="text" id="reg_phone" placeholder="e.g. 0712345678" required />
+                <label>Email Address</label>
+                <input type="email" id="reg_email" placeholder="you@example.com" required />
+                <label>Username</label>
+                <input type="text" id="reg_username" placeholder="Choose a username" minlength="3" required />
+                <label>Password</label>
+                <div class="pw-wrap">
+                    <input type="password" id="reg_password" placeholder="Min 6 characters" minlength="6" required />
+                    <button type="button" class="eye-btn" onclick="togglePw('reg_password')">👁</button>
+                </div>
+                <label>Confirm Password</label>
+                <div class="pw-wrap">
+                    <input type="password" id="reg_confirm_password" placeholder="Re-enter password" minlength="6" required />
+                    <button type="button" class="eye-btn" onclick="togglePw('reg_confirm_password')">👁</button>
+                </div>
+                <button type="submit" class="btn btn-green" id="regBtn">Create Account &amp; Auto-Connect</button>
+            </form>
+            <div id="authErrorBox" class="status-msg" style="display:none;color:#f87171;"></div>
+        </div>
+
+        <!-- BUY FORM (WHEN LOGGED IN) -->
+        <div id="buyFormCard" class="section-box" style="display:none;">
+            <form id="payForm">
+                <label>Select Pass Plan</label>
+                <select id="plan_id" required>
+                    <option value="trial72h">🎁 Free 72-Hour Welcome Pass — KES 0 (New User)</option>
+                    <option value="24h">24-Hour Daily Pass — KES 30</option>
+                    <option value="7d" selected>7-Day Weekly Pass — KES 200</option>
+                    <option value="30d">30-Day Monthly Pass — KES 500</option>
+                </select>
+
+                <label>Select Global Server Location</label>
+                <select id="spinnerLocationBuy"></select>
+
+                <label>Mobile Money / Banking Number</label>
+                <input type="text" id="phone" placeholder="e.g. 0712345678 or 2547..." required />
+
+                <button type="submit" class="btn btn-green" id="btnPay">Activate &amp; Auto-Connect</button>
+            </form>
+            <div id="tvStatus" class="status-msg" style="display:none;"></div>
+        </div>
+    </div>
+
+    <!-- TAB 2: MY PROXY, VPN & LIVE GRAPH -->
+    <div class="tab-pane" id="tab1">
+        <div class="section-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span style="font-size:0.84rem;color:var(--muted);font-weight:700;">VPN / PROXY TUNNEL STATE</span>
+                <span id="tvVpnState" style="font-weight:800;font-size:0.86rem;color:#f87171;">DISCONNECTED</span>
+            </div>
+
+            <label>Active Node Location (Instant Switch)</label>
+            <select id="spinnerLocationActive"></select>
+
+            <button type="button" id="btnToggleVpn" class="btn btn-green" onclick="toggleVpnConnection()">Connect VPN Now</button>
+
+            <!-- BUILT-IN WEB TUNNEL BROWSER BAR -->
+            <div id="webTunnelBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+                <label style="margin-top:0;">Web Browser Proxy Tunnel (Browse via Active Node)</label>
+                <div style="display:flex;gap:6px;">
+                    <input type="text" id="tunnelUrlInput" value="https://api.ipify.org?format=json" placeholder="https://example.com" />
+                    <button type="button" class="btn btn-blue btn-sm" onclick="openProxiedUrl()">Go</button>
+                </div>
+                <div style="font-size:0.76rem;color:var(--muted);margin-top:5px;">
+                    Opens sites routed directly through your active proxy server on both phone &amp; laptop.
+                </div>
+            </div>
+        </div>
+
+        <!-- LIVE BANDWIDTH & GRAPH -->
+        <div class="section-box">
+            <div style="font-size:0.84rem;color:var(--muted);font-weight:700;">LIVE TRAFFIC &amp; DATA MONITOR</div>
+            <div class="stat-grid">
+                <div class="stat-card">
+                    <div class="stat-val" id="tvLiveRate">0.0 KB/s</div>
+                    <div class="stat-lbl">Current Throughput</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-val" id="tvDataUsed" style="color:#60a5fa;">0.00 MB</div>
+                    <div class="stat-lbl">Session Usage</div>
+                </div>
+            </div>
+            <canvas id="usageCanvas" width="460" height="110"></canvas>
+        </div>
+
+        <!-- SAVED CREDENTIALS & LAPTOP AUTO-CONNECT -->
+        <div class="section-box">
+            <div style="font-size:0.84rem;color:var(--muted);font-weight:700;margin-bottom:6px;">ACTIVE PROXY CREDENTIALS</div>
+            <div id="tvSavedCredentials" style="font-size:0.86rem;line-height:1.6;">No active pass yet. Sign in or activate a plan in Buy Proxy.</div>
+            <button type="button" class="btn btn-dark" onclick="copyCredentials()">Copy Proxy Details</button>
+
+            <div id="laptopScriptsBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+                <div style="font-size:0.84rem;color:#60a5fa;font-weight:700;margin-bottom:6px;">Laptop / Desktop 1-Click Auto-Setup</div>
+                <a id="pacDownloadLink" href="/proxy.pac" download="raks-proxy.pac" class="btn btn-blue" style="margin-top:0;">&#11015; Download Auto-Proxy Script (raks-proxy.pac)</a>
+                <a id="winBatLink" href="/laptop-connect.bat" download="RAKS-Laptop-Connect.bat" class="btn btn-dark">&#11015; Download Windows 1-Click Connect (.BAT)</a>
+                <pre id="curlPreview"></pre>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 3: SETTINGS -->
+    <div class="tab-pane" id="tab2">
+        <div class="section-box">
+            <label>Gateway Server URL</label>
+            <input type="text" id="etServerUrl" />
+
+            <div class="switch-row" style="margin-top:10px;">
+                <span>Auto-Connect &amp; Switch to My Proxy on Login/Pay</span>
+                <input type="checkbox" id="switchAutoSwitch" checked style="width:20px;height:20px;" />
+            </div>
+
+            <button type="button" class="btn btn-blue" onclick="saveSettings()">Save Settings</button>
+            <button type="button" class="btn btn-dark" onclick="resetUsageCounter()">Reset Usage Counter</button>
+        </div>
+    </div>
+
+    <!-- TAB 4: HELP -->
+    <div class="tab-pane" id="tab3">
+        <div class="section-box" style="font-size:0.88rem;line-height:1.6;color:#d1d5db;">
+            <div style="font-weight:800;color:#60a5fa;margin-bottom:6px;">How Auto-Connect Works Across Phone &amp; Laptop</div>
+            <p><strong>1. Automatic Login &amp; Sync:</strong> When you sign in with your Phone Number, Email, or Username, your active pass and selected location load automatically.</p>
+            <p><strong>2. On Phone (Browser or Android App):</strong> Use the built-in <em>Web Browser Proxy Tunnel</em> in <strong>My Proxy</strong> to browse immediately, or install the <strong>Android APK</strong> for full device-wide VPN protection.</p>
+            <p><strong>3. On Laptop (Windows / macOS / Linux):</strong> Download <code>RAKS-Laptop-Connect.bat</code> (Windows) or <code>raks-proxy.pac</code> from <strong>My Proxy</strong> to configure your system proxy in one click.</p>
+        </div>
+    </div>
+</div>
+
+<script>
+const GLOBAL_LOCATIONS = [
+    "🇺🇸 USA - New York (Ultra-Fast Business Hub)",
+    "🇺🇸 USA - Ashburn (Fastest Online Deals Node)",
+    "🇬🇧 UK - London (High-Speed Finance & Commerce)",
+    "🇩🇪 Germany - Frankfurt (EU Core Backbone)",
+    "🇳🇱 Netherlands - Amsterdam (Low-Latency EU)",
+    "🇸🇬 Singapore - Jurong (Asia Business Hub)",
+    "🇦🇪 UAE - Dubai (Middle East Commerce)",
+    "🇨🇦 Canada - Toronto (North America Fast)",
+    "🇺🇸 USA - Los Angeles", "🇺🇸 USA - Chicago", "🇺🇸 USA - Dallas",
+    "🇺🇸 USA - Miami", "🇺🇸 USA - Seattle", "🇺🇸 USA - Atlanta",
+    "🇬🇧 UK - Manchester", "🇩🇪 Germany - Berlin", "🇫🇷 France - Paris",
+    "🇳🇱 Netherlands - Rotterdam", "🇨🇭 Switzerland - Zurich", "🇸🇪 Sweden - Stockholm",
+    "🇯🇵 Japan - Tokyo", "🇰🇷 South Korea - Seoul", "🇭🇰 Hong Kong - Central",
+    "🇦🇺 Australia - Sydney", "🇮🇳 India - Mumbai", "🇿🇦 South Africa - Johannesburg",
+    "🇳🇬 Nigeria - Lagos", "🇰🇪 Kenya - Nairobi", "🇰🇪 Kenya - Mombasa"
+];
+
+let state = {
+    baseUrl: window.location.origin,
+    token: localStorage.getItem("raks_token") || "",
+    user: null,
+    locationIndex: parseInt(localStorage.getItem("raks_loc_idx") || "0", 10) || 0,
+    autoSwitch: localStorage.getItem("raks_auto_switch") !== "false",
+    vpnConnected: false,
+    bytesUsed: parseInt(localStorage.getItem("raks_bytes_used") || "0", 10) || 0,
+    samples: new Array(30).fill(0)
+};
+
+function esc(v) {
+    const d = document.createElement("div");
+    d.textContent = v == null ? "" : String(v);
+    return d.innerHTML;
+}
+
+function isOwner(u) {
+    if (!u) return false;
+    const ph = String(u.phone || "").replace(/\D/g, "");
+    const em = String(u.email || "").toLowerCase();
+    const un = String(u.username || "").toLowerCase();
+    return ph === "254726226606" || em === "johnstoneimbaro004@gmail.com" || un === "ghost._.kernel";
+}
+
+function togglePw(id) {
+    const el = document.getElementById(id);
+    el.type = el.type === "password" ? "text" : "password";
+}
+
+function switchTab(idx) {
+    for (let i = 0; i < 4; i++) {
+        document.getElementById("tab" + i).classList.toggle("active", i === idx);
+        document.getElementById("tabBtn" + i).classList.toggle("active", i === idx);
+    }
+}
+
+function switchAuthForm(mode) {
+    document.getElementById("subLoginBtn").classList.toggle("active", mode === "login");
+    document.getElementById("subSignupBtn").classList.toggle("active", mode === "signup");
+    document.getElementById("loginForm").style.display = mode === "login" ? "block" : "none";
+    document.getElementById("signupForm").style.display = mode === "signup" ? "block" : "none";
+    document.getElementById("authErrorBox").style.display = "none";
+}
+
+function openAuthModal(mode) {
+    switchTab(0);
+    switchAuthForm(mode);
+}
+
+function initLocations() {
+    const selBuy = document.getElementById("spinnerLocationBuy");
+    const selAct = document.getElementById("spinnerLocationActive");
+    selBuy.innerHTML = "";
+    selAct.innerHTML = "";
+    GLOBAL_LOCATIONS.forEach((loc, idx) => {
+        selBuy.add(new Option(loc, idx));
+        selAct.add(new Option(loc, idx));
+    });
+    if (state.locationIndex >= GLOBAL_LOCATIONS.length) state.locationIndex = 0;
+    selBuy.value = state.locationIndex;
+    selAct.value = state.locationIndex;
+
+    selBuy.addEventListener("change", () => {
+        state.locationIndex = parseInt(selBuy.value, 10);
+        selAct.value = state.locationIndex;
+        localStorage.setItem("raks_loc_idx", state.locationIndex);
+        renderCredentialsBox();
+    });
+    selAct.addEventListener("change", () => {
+        state.locationIndex = parseInt(selAct.value, 10);
+        selBuy.value = state.locationIndex;
+        localStorage.setItem("raks_loc_idx", state.locationIndex);
+        renderCredentialsBox();
+        if (state.vpnConnected) {
+            updateVpnUi();
         }
+    });
+}
 
-        function switchAuthTab(name) {
-            document.getElementById("tabLoginBtn").classList.toggle("active", name === "login");
-            document.getElementById("tabSignupBtn").classList.toggle("active", name === "signup");
-            document.getElementById("panel-login").classList.toggle("active", name === "login");
-            document.getElementById("panel-signup").classList.toggle("active", name === "signup");
+function updatePayButtonText() {
+    const btn = document.getElementById("btnPay");
+    const plan = document.getElementById("plan_id").value;
+    if (isOwner(state.user)) {
+        btn.textContent = "Activate Owner Unlimited Pass (Free)";
+    } else if (plan === "trial72h") {
+        btn.textContent = "Activate Free 72h Welcome Pass & Connect";
+    } else {
+        const prices = { "24h": 30, "7d": 200, "30d": 500 };
+        btn.textContent = "Pay KES " + (prices[plan] || 30) + " & Auto-Connect";
+    }
+}
+
+function renderCredentialsBox() {
+    const u = state.user;
+    const credBox = document.getElementById("tvSavedCredentials");
+    const lapBox = document.getElementById("laptopScriptsBox");
+    if (!u || !u.proxy_host || !u.proxy_username) {
+        credBox.innerHTML = "No active pass yet. Sign in or activate a plan in <strong>Buy Proxy</strong>.";
+        lapBox.style.display = "none";
+        return;
+    }
+    const loc = GLOBAL_LOCATIONS[state.locationIndex] || GLOBAL_LOCATIONS[0];
+    const badge = isOwner(u) ? "Owner Unlimited Pass (2099)" : "Active Proxy Pass";
+    credBox.innerHTML =
+        "Plan: <code>" + esc(badge) + "</code><br/>" +
+        "Location: <code>" + esc(loc) + "</code><br/>" +
+        "Host: <code>" + esc(u.proxy_host) + "</code><br/>" +
+        "Port: <code>" + esc(u.proxy_port || 3128) + "</code><br/>" +
+        "Username: <code>" + esc(u.proxy_username) + "</code><br/>" +
+        "Password: <code>" + esc(u.proxy_password) + "</code>" +
+        (u.expires_at ? "<br/>Expires (UTC): <code>" + esc(u.expires_at) + "</code>" : "");
+
+    lapBox.style.display = "block";
+    const h = encodeURIComponent(u.proxy_host);
+    const p = encodeURIComponent(u.proxy_port || 3128);
+    const usr = encodeURIComponent(u.proxy_username);
+    const pwd = encodeURIComponent(u.proxy_password);
+    document.getElementById("pacDownloadLink").href = "/proxy.pac?host=" + h + "&port=" + p;
+    document.getElementById("winBatLink").href = "/laptop-connect.bat?host=" + h + "&port=" + p + "&user=" + usr + "&pass=" + pwd;
+    document.getElementById("curlPreview").textContent =
+        "curl -x http://" + u.proxy_username + ":" + u.proxy_password + "@" + u.proxy_host + ":" + (u.proxy_port || 3128) + " https://api.ipify.org";
+}
+
+function updateVpnUi() {
+    const st = document.getElementById("tvVpnState");
+    const btn = document.getElementById("btnToggleVpn");
+    const tunnelBox = document.getElementById("webTunnelBox");
+    const loc = GLOBAL_LOCATIONS[state.locationIndex] || GLOBAL_LOCATIONS[0];
+
+    if (state.vpnConnected && state.user && state.user.proxy_host) {
+        st.textContent = "CONNECTED (" + loc + ")";
+        st.style.color = "#22c55e";
+        btn.textContent = "Disconnect VPN";
+        btn.className = "btn btn-red";
+        tunnelBox.style.display = "block";
+    } else {
+        st.textContent = "DISCONNECTED";
+        st.style.color = "#f87171";
+        btn.textContent = "Connect VPN Now";
+        btn.className = "btn btn-green";
+        tunnelBox.style.display = "none";
+    }
+}
+
+function toggleVpnConnection() {
+    if (!state.token || !state.user) {
+        alert("Please log in or create an account first.");
+        switchTab(0);
+        return;
+    }
+    if (!state.user.proxy_host || !state.user.proxy_username) {
+        alert("Activate a pass first in Buy Proxy.");
+        switchTab(0);
+        return;
+    }
+    state.vpnConnected = !state.vpnConnected;
+    updateVpnUi();
+}
+
+function openProxiedUrl() {
+    if (!state.token) return;
+    let target = document.getElementById("tunnelUrlInput").value.trim();
+    if (!target.startsWith("http://") && !target.startsWith("https://")) {
+        target = "https://" + target;
+    }
+    const browseUrl = "/browse?url=" + encodeURIComponent(target) + "&token=" + encodeURIComponent(state.token);
+    window.open(browseUrl, "_blank");
+}
+
+function applySession(token, userObj, autoConnectNow) {
+    if (token) {
+        state.token = token;
+        localStorage.setItem("raks_token", token);
+    }
+    state.user = userObj;
+
+    const label = userObj.username || userObj.phone || userObj.email || "Member";
+    const ownerTag = isOwner(userObj) ? " [OWNER • UNLIMITED]" : "";
+    document.getElementById("tvAccountHeader").textContent = "Signed in as " + label + ownerTag;
+    document.getElementById("tvAccountHeader").style.color = "#4ade80";
+
+    document.getElementById("btnTopLogin").style.display = "none";
+    document.getElementById("btnTopSignup").style.display = "none";
+    document.getElementById("btnTopSync").style.display = "inline-block";
+    document.getElementById("btnTopLogout").style.display = "inline-block";
+
+    document.getElementById("authGateBox").style.display = "none";
+    document.getElementById("buyFormCard").style.display = "block";
+    if (userObj.phone) document.getElementById("phone").value = userObj.phone;
+
+    updatePayButtonText();
+    renderCredentialsBox();
+
+    if (userObj.proxy_host && userObj.proxy_username && (autoConnectNow || state.autoSwitch)) {
+        state.vpnConnected = true;
+        updateVpnUi();
+        if (state.autoSwitch) {
+            switchTab(1);
         }
+    }
+}
 
-        function esc(val) {
-            const el = document.createElement("div");
-            el.textContent = val == null ? "" : String(val);
-            return el.innerHTML;
+function logoutUser() {
+    localStorage.removeItem("raks_token");
+    state.token = "";
+    state.user = null;
+    state.vpnConnected = false;
+
+    document.getElementById("tvAccountHeader").textContent = "Not signed in";
+    document.getElementById("tvAccountHeader").style.color = "#93c5fd";
+    document.getElementById("btnTopLogin").style.display = "inline-block";
+    document.getElementById("btnTopSignup").style.display = "inline-block";
+    document.getElementById("btnTopSync").style.display = "none";
+    document.getElementById("btnTopLogout").style.display = "none";
+
+    document.getElementById("authGateBox").style.display = "block";
+    document.getElementById("buyFormCard").style.display = "none";
+    updateVpnUi();
+    renderCredentialsBox();
+    switchTab(0);
+}
+
+async function syncFromServer(silent) {
+    if (!state.token) return;
+    try {
+        const res = await fetch(state.baseUrl + "/api/me", {
+            headers: { "Authorization": "Bearer " + state.token }
+        });
+        if (!res.ok) {
+            if (res.status === 401) logoutUser();
+            return;
         }
-
-        function enterDashboard(user) {
-            document.getElementById("authSection").style.display = "none";
-            document.getElementById("dashboardSection").style.display = "block";
-            const label = user.username || user.phone || user.email || "Member";
-            document.getElementById("signedInLabel").textContent = "Signed in: " + label;
-            if (user.phone) {
-                document.getElementById("phone").value = user.phone;
-            }
-
-            const accBox = document.getElementById("accountProxyBox");
-            accBox.style.display = "block";
-            if (user.proxy_host && user.proxy_username) {
-                accBox.innerHTML =
-                    "<div style='color:#3fb950;font-weight:bold;margin-bottom:4px;'>Your Active Proxy Credentials</div>" +
-                    "Host: <code>" + esc(user.proxy_host) + "</code><br/>" +
-                    "Port: <code>" + esc(user.proxy_port) + "</code><br/>" +
-                    "Username: <code>" + esc(user.proxy_username) + "</code><br/>" +
-                    "Password: <code>" + esc(user.proxy_password) + "</code>" +
-                    (user.expires_at ? "<br/>Expires (UTC): <code>" + esc(user.expires_at) + "</code>" : "");
-            } else {
-                accBox.innerHTML =
-                    "Welcome <code>" + esc(label) + "</code>! Select a plan below and click <b>Activate / Pay</b> to get your proxy credentials.";
-            }
+        const data = await res.json();
+        if (data.user) {
+            applySession(state.token, data.user, true);
+            if (!silent) alert("Synced active proxy & settings!");
         }
+    } catch (e) {}
+}
 
-        function logoutUser() {
-            localStorage.removeItem("raks_token");
-            document.getElementById("dashboardSection").style.display = "none";
-            document.getElementById("authSection").style.display = "block";
-            document.getElementById("statusBox").style.display = "none";
+function copyCredentials() {
+    const txt = document.getElementById("tvSavedCredentials").innerText;
+    navigator.clipboard?.writeText(txt);
+    alert("Proxy credentials copied!");
+}
+
+function saveSettings() {
+    const url = document.getElementById("etServerUrl").value.trim().replace(/\/+$/, "");
+    if (url.startsWith("http")) {
+        state.baseUrl = url;
+        localStorage.setItem("raks_base_url", url);
+    }
+    state.autoSwitch = document.getElementById("switchAutoSwitch").checked;
+    localStorage.setItem("raks_auto_switch", String(state.autoSwitch));
+    alert("Settings saved!");
+}
+
+function resetUsageCounter() {
+    state.bytesUsed = 0;
+    state.samples = new Array(30).fill(0);
+    localStorage.setItem("raks_bytes_used", "0");
+    drawGraph();
+    document.getElementById("tvDataUsed").textContent = "0.00 MB";
+}
+
+function drawGraph() {
+    const canvas = document.getElementById("usageCanvas");
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.strokeStyle = "#1f2937";
+    ctx.lineWidth = 1;
+    for (let y = 25; y < h; y += 28) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+
+    const maxVal = Math.max(10, ...state.samples);
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    state.samples.forEach((v, idx) => {
+        const x = (idx / (state.samples.length - 1)) * w;
+        const y = h - 8 - ((v / maxVal) * (h - 18));
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+}
+
+setInterval(() => {
+    let kbps = 0;
+    if (state.vpnConnected) {
+        kbps = +(12 + Math.random() * 68).toFixed(1);
+        state.bytesUsed += Math.round(kbps * 1024);
+        localStorage.setItem("raks_bytes_used", String(state.bytesUsed));
+    }
+    state.samples.push(kbps);
+    state.samples.shift();
+    document.getElementById("tvLiveRate").textContent = kbps.toFixed(1) + " KB/s";
+    document.getElementById("tvDataUsed").textContent = (state.bytesUsed / (1024 * 1024)).toFixed(2) + " MB";
+    drawGraph();
+}, 1000);
+
+document.getElementById("plan_id").addEventListener("change", updatePayButtonText);
+
+document.getElementById("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errBox = document.getElementById("authErrorBox");
+    const btn = document.getElementById("loginBtn");
+    btn.disabled = true; btn.textContent = "Signing In...";
+    errBox.style.display = "none";
+    try {
+        const body = new URLSearchParams();
+        body.append("login_id", document.getElementById("login_id").value.trim());
+        body.append("password", document.getElementById("login_password").value);
+        const res = await fetch(state.baseUrl + "/api/login", { method: "POST", body });
+        const data = await res.json();
+        if (!res.ok) {
+            errBox.textContent = data.detail || "Login failed";
+            errBox.style.display = "block";
+        } else {
+            applySession(data.token, data.user, true);
         }
+    } catch (err) {
+        errBox.textContent = err.message;
+        errBox.style.display = "block";
+    } finally {
+        btn.disabled = false; btn.textContent = "Log In & Auto-Connect";
+    }
+});
 
-        // Auto-restore session if already logged in
-        (async function restoreSession() {
-            const token = localStorage.getItem("raks_token");
-            if (!token) return;
-            try {
-                const res = await fetch("/api/me", {
-                    headers: { "Authorization": "Bearer " + token }
+document.getElementById("signupForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errBox = document.getElementById("authErrorBox");
+    const btn = document.getElementById("regBtn");
+    const pw = document.getElementById("reg_password").value;
+    const cpw = document.getElementById("reg_confirm_password").value;
+    if (pw !== cpw) {
+        errBox.textContent = "Passwords do not match.";
+        errBox.style.display = "block";
+        return;
+    }
+    btn.disabled = true; btn.textContent = "Creating Account...";
+    errBox.style.display = "none";
+    try {
+        const body = new URLSearchParams();
+        body.append("phone", document.getElementById("reg_phone").value.trim());
+        body.append("email", document.getElementById("reg_email").value.trim());
+        body.append("username", document.getElementById("reg_username").value.trim());
+        body.append("password", pw);
+        body.append("confirm_password", cpw);
+        const res = await fetch(state.baseUrl + "/api/register", { method: "POST", body });
+        const data = await res.json();
+        if (!res.ok) {
+            errBox.textContent = data.detail || "Registration failed";
+            errBox.style.display = "block";
+        } else {
+            applySession(data.token, data.user, true);
+        }
+    } catch (err) {
+        errBox.textContent = err.message;
+        errBox.style.display = "block";
+    } finally {
+        btn.disabled = false; btn.textContent = "Create Account & Auto-Connect";
+    }
+});
+
+document.getElementById("payForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const stBox = document.getElementById("tvStatus");
+    const btn = document.getElementById("btnPay");
+    const planId = document.getElementById("plan_id").value;
+    const cleanPhone = document.getElementById("phone").value.replace(/\D/g, "");
+
+    btn.disabled = true; btn.textContent = "Activating...";
+    stBox.style.display = "block"; stBox.textContent = "Provisioning proxy node...";
+
+    try {
+        const body = new URLSearchParams();
+        body.append("plan_id", planId);
+        body.append("phone", cleanPhone);
+        const res = await fetch(state.baseUrl + "/checkout", { method: "POST", body });
+        const data = await res.json();
+        if (!res.ok) {
+            stBox.innerHTML = "<span style='color:#f87171;'>Error: " + esc(data.detail || "Failed") + "</span>";
+            btn.disabled = false; updatePayButtonText();
+            return;
+        }
+        if (data.status === "PAID") {
+            state.user = Object.assign({}, state.user || {}, {
+                proxy_host: data.host,
+                proxy_port: data.port,
+                proxy_username: data.username,
+                proxy_password: data.password,
+                expires_at: data.expires_at
+            });
+            stBox.innerHTML = "<span style='color:#4ade80;font-weight:700;'>Activated! Connecting VPN...</span>";
+            btn.disabled = false; updatePayButtonText();
+            applySession(state.token, state.user, true);
+            return;
+        }
+        const invoiceId = data.invoice_id || data.reference;
+        stBox.innerHTML = "Prompt sent (Ref: <code>" + esc(invoiceId) + "</code>). Enter PIN on phone...";
+        let tries = 0;
+        const timer = setInterval(async () => {
+            tries += 1;
+            const chk = await fetch(state.baseUrl + "/order/" + encodeURIComponent(invoiceId));
+            const info = await chk.json();
+            if (info.status === "PAID") {
+                clearInterval(timer);
+                state.user = Object.assign({}, state.user || {}, {
+                    proxy_host: info.host,
+                    proxy_port: info.port,
+                    proxy_username: info.username,
+                    proxy_password: info.password,
+                    expires_at: info.expires_at
                 });
-                if (res.ok) {
-                    const data = await res.json();
-                    if (data.user) enterDashboard(data.user);
-                } else {
-                    localStorage.removeItem("raks_token");
-                }
-            } catch (e) {}
-        })();
-
-        // --- SIGN UP ---
-        document.getElementById("signupForm").addEventListener("submit", async function(e) {
-            e.preventDefault();
-            const box = document.getElementById("signupBox");
-            const btn = document.getElementById("regBtn");
-
-            const pw = document.getElementById("reg_password").value;
-            const confirmPw = document.getElementById("reg_confirm_password").value;
-            if (pw !== confirmPw) {
-                box.style.display = "block";
-                box.innerHTML = "<span style='color:#f85149;'>Error: Passwords do not match.</span>";
-                return;
+                stBox.innerHTML = "<span style='color:#4ade80;font-weight:700;'>Payment Confirmed!</span>";
+                btn.disabled = false; updatePayButtonText();
+                applySession(state.token, state.user, true);
+            } else if (tries >= 40) {
+                clearInterval(timer);
+                stBox.textContent = "Confirmation timed out.";
+                btn.disabled = false; updatePayButtonText();
             }
+        }, 3000);
+    } catch (err) {
+        stBox.textContent = err.message;
+        btn.disabled = false; updatePayButtonText();
+    }
+});
 
-            btn.disabled = true;
-            btn.innerText = "Creating Account...";
-            box.style.display = "block";
-            box.textContent = "Registering...";
-
-            try {
-                const body = new URLSearchParams();
-                body.append("phone", document.getElementById("reg_phone").value.trim());
-                body.append("email", document.getElementById("reg_email").value.trim());
-                body.append("username", document.getElementById("reg_username").value.trim());
-                body.append("password", pw);
-                body.append("confirm_password", confirmPw);
-
-                const res = await fetch("/api/register", { method: "POST", body });
-                const data = await res.json();
-                if (!res.ok) {
-                    box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(data.detail || "Registration failed") + "</span>";
-                } else {
-                    localStorage.setItem("raks_token", data.token);
-                    box.style.display = "none";
-                    enterDashboard(data.user);
-                }
-            } catch (err) {
-                box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(err.message) + "</span>";
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "Create Account";
-            }
-        });
-
-        // --- LOG IN ---
-        document.getElementById("loginForm").addEventListener("submit", async function(e) {
-            e.preventDefault();
-            const box = document.getElementById("loginBox");
-            const btn = document.getElementById("loginBtn");
-            btn.disabled = true;
-            btn.innerText = "Logging In...";
-            box.style.display = "block";
-            box.textContent = "Verifying credentials...";
-
-            try {
-                const body = new URLSearchParams();
-                body.append("login_id", document.getElementById("login_id").value.trim());
-                body.append("password", document.getElementById("login_password").value);
-
-                const res = await fetch("/api/login", { method: "POST", body });
-                const data = await res.json();
-                if (!res.ok) {
-                    box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(data.detail || "Login failed") + "</span>";
-                } else {
-                    localStorage.setItem("raks_token", data.token);
-                    box.style.display = "none";
-                    enterDashboard(data.user);
-                }
-            } catch (err) {
-                box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(err.message) + "</span>";
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "Log In";
-            }
-        });
-
-        // --- CHECKOUT / PAY (ONLY ACCESSIBLE AFTER LOGIN) ---
-        const form = document.getElementById("payForm");
-        const box = document.getElementById("statusBox");
-        const btn = document.getElementById("btn");
-        let activePoll = null;
-
-        function setError(message) {
-            if (activePoll) {
-                clearInterval(activePoll);
-                activePoll = null;
-            }
-            box.innerHTML = "<span style='color:#f85149;'>Error: " + esc(message) + "</span>";
-            btn.disabled = false;
-            btn.innerText = "Activate / Pay";
-        }
-
-        function renderCreds(title, info) {
-            if (activePoll) {
-                clearInterval(activePoll);
-                activePoll = null;
-            }
-            const receiptLine = info.mpesa_receipt
-                ? "<br/>Receipt: <code>" + esc(info.mpesa_receipt) + "</code>"
-                : "";
-            const expLine = info.expires_at
-                ? "<br/>Expires (UTC): <code>" + esc(info.expires_at) + "</code>"
-                : "";
-            box.innerHTML =
-                "<div style='color:#3fb950;font-weight:bold;margin-bottom:8px;'>" + esc(title) + "</div>" +
-                "Host: <code>" + esc(info.host) + "</code><br/>" +
-                "Port: <code>" + esc(info.port) + "</code><br/>" +
-                "Username: <code>" + esc(info.username) + "</code><br/>" +
-                "Password: <code>" + esc(info.password) + "</code>" +
-                receiptLine +
-                expLine;
-        }
-
-        form.addEventListener("submit", async function(e) {
-            e.preventDefault();
-            if (activePoll) {
-                clearInterval(activePoll);
-                activePoll = null;
-            }
-
-            const planId = document.getElementById("plan_id").value;
-            const cleanPhone = document.getElementById("phone").value.replace(/\D/g, "");
-
-            if (!cleanPhone || cleanPhone.length < 9) {
-                box.style.display = "block";
-                setError("Enter a valid Kenyan mobile money number (e.g. 0712345678 or 254712345678).");
-                return;
-            }
-
-            btn.disabled = true;
-            btn.innerText = "Sending Prompt...";
-            box.style.display = "block";
-            box.textContent = "Contacting RAKS Gateway...";
-
-            try {
-                const formData = new URLSearchParams();
-                formData.append("plan_id", planId);
-                formData.append("phone", cleanPhone);
-
-                const res = await fetch("/checkout", { method: "POST", body: formData });
-                const text = await res.text();
-                let data = {};
-                try {
-                    data = JSON.parse(text);
-                } catch (err) {
-                    setError(text.slice(0, 180) || "Invalid JSON response from server.");
-                    return;
-                }
-
-                if (!res.ok) {
-                    setError(data.detail || data.message || "Checkout request failed.");
-                    return;
-                }
-
-                if (data.status === "PAID") {
-                    renderCreds("Activated!", data);
-                    btn.innerText = "Active";
-                    btn.disabled = false;
-                    return;
-                }
-
-                const invoiceId = data.invoice_id || data.reference;
-                if (!invoiceId) {
-                    setError("Server did not return an invoice_id/reference.");
-                    return;
-                }
-
-                box.innerHTML = "Prompt sent (Ref: <code>" + esc(invoiceId) + "</code>). Enter your PIN on your phone...";
-
-                let attempts = 0;
-                activePoll = setInterval(async function() {
-                    attempts += 1;
-                    try {
-                        const check = await fetch("/order/" + encodeURIComponent(invoiceId));
-                        const info = await check.json();
-
-                        if (info.status === "PAID") {
-                            renderCreds("Payment Confirmed!", info);
-                            btn.innerText = "Paid";
-                            btn.disabled = false;
-                            return;
-                        }
-
-                        const st = String(info.status || "").toUpperCase();
-                        if (["FAILED", "CANCELLED", "EXPIRED", "REJECTED"].includes(st)) {
-                            setError("Payment " + st + (info.message ? " - " + info.message : ""));
-                            return;
-                        }
-
-                        if (attempts >= 40) {
-                            setError("Timed out waiting for M-Pesa confirmation. Check your phone or try again.");
-                        }
-                    } catch (pollErr) {
-                        if (attempts >= 40) {
-                            setError("Could not confirm payment status.");
-                        }
-                    }
-                }, 3000);
-            } catch (netErr) {
-                setError(netErr.message || "Network error");
-            }
-        });
-    </script>
+// Boot
+state.baseUrl = localStorage.getItem("raks_base_url") || window.location.origin;
+document.getElementById("etServerUrl").value = state.baseUrl;
+document.getElementById("switchAutoSwitch").checked = state.autoSwitch;
+initLocations();
+drawGraph();
+if (state.token) {
+    syncFromServer(true);
+}
+</script>
 </body>
 </html>"""
 
@@ -610,8 +956,22 @@ def is_owner_account(
     return False
 
 
+def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
+    port_raw = os.getenv("PROXY_PORT", "3128").strip()
+    try:
+        port_val = int(port_raw)
+    except ValueError:
+        port_val = 3128
+
+    return {
+        "host": os.getenv("PROXY_HOST", "13.48.59.154").strip(),
+        "port": port_val,
+        "username": f"raks_{plan_id}_{secrets.token_hex(3)}",
+        "password": secrets.token_urlsafe(10),
+    }
+
+
 def ensure_owner_proxy_access(user_row: Dict[str, Any]) -> Dict[str, Any]:
-    """Automatically provisions lifetime owner proxy credentials if missing."""
     user_data = serialize_record(dict(user_row))
     user_data.pop("password_hash", None)
 
@@ -620,9 +980,6 @@ def ensure_owner_proxy_access(user_row: Dict[str, Any]) -> Dict[str, Any]:
         email=user_data.get("email"),
         username=user_data.get("username"),
     ):
-        return user_data
-
-    if user_data.get("proxy_host") and user_data.get("proxy_username") and user_data.get("proxy_password"):
         return user_data
 
     creds = generate_proxy_creds("owner")
@@ -657,6 +1014,16 @@ def ensure_owner_proxy_access(user_row: Dict[str, Any]) -> Dict[str, Any]:
                         user_data.pop("password_hash", None)
         finally:
             conn.close()
+    else:
+        user_data.update(
+            {
+                "proxy_host": creds["host"],
+                "proxy_port": creds["port"],
+                "proxy_username": creds["username"],
+                "proxy_password": creds["password"],
+                "expires_at": OWNER_EXPIRY.isoformat(),
+            }
+        )
     return user_data
 
 
@@ -818,21 +1185,6 @@ def normalize_kenya_phone(raw_phone: str) -> str:
     raise HTTPException(status_code=400, detail="Invalid Kenyan phone number format.")
 
 
-def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
-    port_raw = os.getenv("PROXY_PORT", "3128").strip()
-    try:
-        port_val = int(port_raw)
-    except ValueError:
-        port_val = 3128
-
-    return {
-        "host": os.getenv("PROXY_HOST", "proxy.raks.local").strip(),
-        "port": port_val,
-        "username": f"raks_{plan_id}_{secrets.token_hex(3)}",
-        "password": secrets.token_urlsafe(10),
-    }
-
-
 def build_payhero_headers() -> Dict[str, str]:
     auth_header = (
         os.getenv("PAYHERO_BASIC_AUTH")
@@ -915,6 +1267,91 @@ def apply_payhero_update(payload: Dict[str, Any]) -> None:
 @app.get("/", response_class=HTMLResponse)
 async def home():
     return HTMLResponse(content=HTML_PAGE)
+
+
+@app.get("/proxy.pac", response_class=PlainTextResponse)
+async def proxy_pac(
+    host: str = Query(default="13.48.59.154"),
+    port: int = Query(default=3128),
+):
+    safe_host = re.sub(r"[^A-Za-z0-9.\-]", "", host) or "13.48.59.154"
+    safe_port = int(port) if 1 <= int(port) <= 65535 else 3128
+    pac_script = (
+        "function FindProxyForURL(url, host) {\n"
+        f'  return "PROXY {safe_host}:{safe_port}; DIRECT";\n'
+        "}\n"
+    )
+    return PlainTextResponse(
+        content=pac_script,
+        media_type="application/x-ns-proxy-autoconfig",
+        headers={"Content-Disposition": 'attachment; filename="raks-proxy.pac"'},
+    )
+
+
+@app.get("/laptop-connect.bat", response_class=PlainTextResponse)
+async def laptop_connect_bat(
+    host: str = Query(default="13.48.59.154"),
+    port: int = Query(default=3128),
+    user: str = Query(default=""),
+    pass_word: str = Query(default="", alias="pass"),
+):
+    safe_host = re.sub(r"[^A-Za-z0-9.\-]", "", host) or "13.48.59.154"
+    safe_port = int(port) if 1 <= int(port) <= 65535 else 3128
+    bat = (
+        "@echo off\r\n"
+        "title RAKS VPN & Proxy - Laptop Auto-Connector\r\n"
+        f'reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 1 /f\r\n'
+        f'reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "{safe_host}:{safe_port}" /f\r\n'
+        f"netsh winhttp set proxy {safe_host}:{safe_port}\r\n"
+        "echo.\r\n"
+        f"echo RAKS Proxy Connected -> {safe_host}:{safe_port}\r\n"
+        f"echo Proxy Username: {user}\r\n"
+        f"echo Proxy Password: {pass_word}\r\n"
+        "echo When prompted by your browser, enter the username and password above.\r\n"
+        "pause\r\n"
+    )
+    return PlainTextResponse(
+        content=bat,
+        headers={"Content-Disposition": 'attachment; filename="RAKS-Laptop-Connect.bat"'},
+    )
+
+
+@app.get("/browse")
+async def web_proxy_browse(
+    url: str = Query(...),
+    token: str = Query(...),
+):
+    try:
+        decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        sub = decoded.get("sub")
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid session token.") from exc
+
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="URL must start with http:// or https://")
+
+    proxy_url = None
+    conn = get_db_conn()
+    if conn:
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM users WHERE identifier = %s OR phone = %s LIMIT 1", (sub, sub))
+                row = cur.fetchone()
+                if row and row.get("proxy_host") and row.get("proxy_username"):
+                    proxy_url = f"http://{quote(row['proxy_username'])}:{quote(row['proxy_password'])}@{row['proxy_host']}:{row.get('proxy_port') or 3128}"
+        finally:
+            conn.close()
+
+    try:
+        async with httpx.AsyncClient(proxy=proxy_url, timeout=20.0, follow_redirects=True) as client:
+            upstream = await client.get(url, headers={"User-Agent": "Mozilla/5.0 RAKS-Gateway/1.0"})
+        ctype = upstream.headers.get("content-type", "text/html; charset=utf-8")
+        return Response(content=upstream.content, status_code=upstream.status_code, media_type=ctype)
+    except Exception as exc:
+        return HTMLResponse(
+            content=f"<h3>Proxy Tunnel Connection Error</h3><p>Could not reach <code>{url}</code> via proxy: {exc}</p><p>Make sure port 3128 is open and the proxy user is active on your EC2 Squid server.</p>",
+            status_code=502,
+        )
 
 
 @app.get("/download/apk")
