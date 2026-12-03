@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 import httpx
 import jwt
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 try:
     import psycopg2
@@ -21,6 +21,10 @@ app = FastAPI(title="RAKS Private Proxy Gateway")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 JWT_SECRET = os.getenv("JWT_SECRET", "raks_secret_key_2026_998877")
+APK_DOWNLOAD_URL = os.getenv(
+    "APK_DOWNLOAD_URL",
+    "https://github.com/Night-vogue/raks-proxy-gateway/releases/latest/download/RAKS-Ghost-Proxy-v1.0.apk",
+).strip()
 
 ORDERS: Dict[str, Dict[str, Any]] = {}
 CLAIMED_TRIALS: set[str] = set()
@@ -47,6 +51,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
         button { width: 100%; margin-top: 20px; padding: 14px; border: none; border-radius: 8px; background: #238636; color: #fff; font-weight: 700; font-size: 1rem; cursor: pointer; }
         button:hover:not(:disabled) { background: #2ea043; }
         button:disabled { opacity: 0.65; cursor: not-allowed; }
+        .apk-btn {
+            display: block;
+            width: 100%;
+            box-sizing: border-box;
+            text-align: center;
+            margin-top: 14px;
+            padding: 13px;
+            border-radius: 8px;
+            border: 1px solid #30363d;
+            background: #21262d;
+            color: #58a6ff;
+            font-weight: 700;
+            font-size: 0.95rem;
+            text-decoration: none;
+        }
+        .apk-btn:hover { background: #30363d; color: #79c0ff; }
+        .divider { margin-top: 22px; padding-top: 16px; border-top: 1px solid #30363d; text-align: center; }
         .box { margin-top: 20px; padding: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; font-size: 0.9rem; display: none; line-height: 1.6; }
         code { color: #79c0ff; font-weight: bold; }
     </style>
@@ -68,6 +89,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
             <button type="submit" id="btn">Activate / Pay</button>
         </form>
         <div class="box" id="statusBox"></div>
+        <div class="divider">
+            <span style="color:#8b949e;font-size:0.85rem;">Already have an account or want one-tap connect?</span>
+            <a href="/download/apk" class="apk-btn">&#11015; Download Android App (.APK)</a>
+        </div>
     </div>
 
     <script>
@@ -259,6 +284,35 @@ def on_startup() -> None:
     init_db()
 
 
+def serialize_order(order: Dict[str, Any]) -> Dict[str, Any]:
+    clean = dict(order)
+    for key in ("expires_at", "created_at"):
+        val = clean.get(key)
+        if isinstance(val, datetime):
+            clean[key] = val.astimezone(timezone.utc).isoformat()
+    return clean
+
+
+def has_claimed_trial(msisdn: str) -> bool:
+    if msisdn in CLAIMED_TRIALS:
+        return True
+    conn = get_db_conn()
+    if not conn:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM orders WHERE phone = %s AND plan_id = 'trial72h' LIMIT 1",
+                (msisdn,),
+            )
+            if cur.fetchone():
+                CLAIMED_TRIALS.add(msisdn)
+                return True
+            return False
+    finally:
+        conn.close()
+
+
 def issue_session_token(phone: str, plan_id: str) -> str:
     payload = {
         "sub": phone,
@@ -269,8 +323,9 @@ def issue_session_token(phone: str, plan_id: str) -> str:
 
 
 def save_order(order: Dict[str, Any]) -> None:
-    ORDERS[order["invoice_id"]] = order
-    ORDERS[order["reference"]] = order
+    clean_order = serialize_order(order)
+    ORDERS[clean_order["invoice_id"]] = clean_order
+    ORDERS[clean_order["reference"]] = clean_order
 
     conn = get_db_conn()
     if not conn:
@@ -292,18 +347,18 @@ def save_order(order: Dict[str, Any]) -> None:
                         expires_at = COALESCE(EXCLUDED.expires_at, orders.expires_at)
                     """,
                     (
-                        order["invoice_id"],
-                        order["reference"],
-                        order["plan_id"],
-                        order["phone"],
-                        order["status"],
-                        order.get("message"),
-                        order.get("mpesa_receipt"),
-                        order["host"],
-                        int(order["port"]),
-                        order["username"],
-                        order["password"],
-                        order.get("expires_at"),
+                        clean_order["invoice_id"],
+                        clean_order["reference"],
+                        clean_order["plan_id"],
+                        clean_order["phone"],
+                        clean_order["status"],
+                        clean_order.get("message"),
+                        clean_order.get("mpesa_receipt"),
+                        clean_order["host"],
+                        int(clean_order["port"]),
+                        clean_order["username"],
+                        clean_order["password"],
+                        clean_order.get("expires_at"),
                     ),
                 )
     finally:
@@ -312,7 +367,7 @@ def save_order(order: Dict[str, Any]) -> None:
 
 def load_order(invoice_id: str) -> Optional[Dict[str, Any]]:
     if invoice_id in ORDERS:
-        return ORDERS[invoice_id]
+        return serialize_order(ORDERS[invoice_id])
 
     conn = get_db_conn()
     if not conn:
@@ -326,9 +381,7 @@ def load_order(invoice_id: str) -> Optional[Dict[str, Any]]:
             row = cur.fetchone()
             if not row:
                 return None
-            order = dict(row)
-            if isinstance(order.get("expires_at"), datetime):
-                order["expires_at"] = order["expires_at"].astimezone(timezone.utc).isoformat()
+            order = serialize_order(dict(row))
             ORDERS[order["invoice_id"]] = order
             ORDERS[order["reference"]] = order
             return order
@@ -386,11 +439,11 @@ def normalize_kenya_phone(raw_phone: str) -> str:
 
 
 def generate_proxy_creds(plan_id: str) -> Dict[str, Any]:
-    port_raw = os.getenv("PROXY_PORT", "8080").strip()
+    port_raw = os.getenv("PROXY_PORT", "3128").strip()
     try:
         port_val = int(port_raw)
     except ValueError:
-        port_val = 8080
+        port_val = 3128
 
     return {
         "host": os.getenv("PROXY_HOST", "proxy.raks.local").strip(),
@@ -484,6 +537,11 @@ async def home():
     return HTMLResponse(content=HTML_PAGE)
 
 
+@app.get("/download/apk")
+async def download_apk():
+    return RedirectResponse(url=APK_DOWNLOAD_URL, status_code=302)
+
+
 @app.post("/checkout")
 async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form(...)):
     plan = PLANS.get(plan_id)
@@ -495,7 +553,7 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
     creds = generate_proxy_creds(plan_id)
 
     if plan["amount"] == 0:
-        if msisdn in CLAIMED_TRIALS:
+        if has_claimed_trial(msisdn):
             raise HTTPException(
                 status_code=400,
                 detail="Free 72-hour welcome pass has already been claimed for this number.",
@@ -511,7 +569,7 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
         }
         activate_order_expiry(order)
         save_order(order)
-        return JSONResponse(content=order)
+        return JSONResponse(content=serialize_order(order))
 
     payhero_url = os.getenv("PAYHERO_API_URL", "https://backend.payhero.co.ke/api/v2/payments").strip()
     channel_id_raw = os.getenv("PAYHERO_CHANNEL_ID", "").strip()
@@ -562,7 +620,7 @@ async def checkout(request: Request, plan_id: str = Form(...), phone: str = Form
         **creds,
     }
     save_order(order)
-    return JSONResponse(content=order)
+    return JSONResponse(content=serialize_order(order))
 
 
 @app.post("/callback")
@@ -602,4 +660,4 @@ async def get_order(invoice_id: str):
         except Exception:
             pass
 
-    return JSONResponse(content=order)
+    return JSONResponse(content=serialize_order(order))
